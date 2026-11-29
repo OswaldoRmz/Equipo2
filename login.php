@@ -1,19 +1,29 @@
 <?php
+// =====================================================================
+// INICIO DE SESIÓN
+// Valida las credenciales, crea la sesión y redirige según el tipo de usuario.
+// =====================================================================
 require_once 'config/conexion.php';
 
-// Si ya inició sesión, redirigir al inicio
+// Rol con acceso al panel de administración (tabla rol)
+const ROL_ADMINISTRADOR_LOGIN = 1;
+
+// Sesión ya iniciada: el administrador va a su panel y los demás al inicio
 if (estaLogueado()) {
-    header('Location: index.php');
+    header('Location: ' . ((int)($_SESSION['id_rol'] ?? 0) === ROL_ADMINISTRADOR_LOGIN ? 'admin/dashboard.php' : 'index.php'));
     exit;
 }
 
+// Datos del formulario y página de regreso
 $error = '';
 $correoPrevio = '';
 $redirect = $_GET['redirect'] ?? $_POST['redirect'] ?? 'index.php';
 
-// Validar que el redirect sea una ruta interna segura
+// Página de regreso permitida: una pública conocida o una existente del panel
+// (las páginas del panel mandan ?redirect=admin/archivo.php)
 $rutasPermitidas = ['index.php', 'inventario.php', 'servicios.php', 'mis_solicitudes.php'];
-if (!in_array($redirect, $rutasPermitidas, true)) {
+$esRutaPanel = preg_match('#^admin/[a-z_]+\.php$#', $redirect) === 1 && is_file(__DIR__ . '/' . $redirect);
+if (!in_array($redirect, $rutasPermitidas, true) && !$esRutaPanel) {
     $redirect = 'index.php';
 }
 
@@ -22,9 +32,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $password = $_POST['password'] ?? '';
     $correoPrevio = $correo;
 
+    // Validación de los campos
     if ($correo === '' || $password === '') {
         $error = 'Por favor ingresa tu correo electrónico y contraseña.';
     } else {
+        // Autenticación del usuario (cuenta activa y contraseña correcta)
         $stmt = $pdo->prepare("
             SELECT id_usuario, nombres, apellidos, correo, password_hash, id_rol, estado
             FROM usuario
@@ -38,6 +50,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($user['estado'] !== 'Activo') {
                 $error = 'Tu cuenta se encuentra inactiva. Contacta al administrador.';
             } else {
+                // Gestión de la sesión
                 session_regenerate_id(true);
                 $_SESSION['id_usuario'] = (int)$user['id_usuario'];
                 $_SESSION['nombres']    = $user['nombres'];
@@ -45,9 +58,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $_SESSION['correo']     = $user['correo'];
                 $_SESSION['id_rol']     = (int)$user['id_rol'];
 
-                // Todos entran al sitio público, también el administrador (con su rol intacto en la sesión).
-                // Su panel se abre después desde el menú de su nombre: «Panel de administración».
-                header('Location: ' . $redirect);
+                // Redirección según el tipo de usuario: el administrador a su Dashboard (o a la página del
+                // panel que intentaba abrir) y los demás a la página pública de la que venían
+                if ((int)$user['id_rol'] === ROL_ADMINISTRADOR_LOGIN) {
+                    $destino = $esRutaPanel ? $redirect : 'admin/dashboard.php';
+                } else {
+                    $destino = $esRutaPanel ? 'index.php' : $redirect;
+                }
+                header('Location: ' . $destino);
                 exit;
             }
         } else {

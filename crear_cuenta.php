@@ -1,11 +1,17 @@
 <?php
+// =====================================================================
+// CREAR CUENTA
+// Registra un usuario nuevo (rol Cliente) y lo envía a iniciar sesión.
+// =====================================================================
 require_once 'config/conexion.php';
 
+// Con una sesión iniciada no se puede crear otra cuenta
 if (estaLogueado()) {
     header('Location: index.php');
     exit;
 }
 
+// Valores del formulario
 $errores = [];
 $valores = [
     'nombre'           => '',
@@ -15,6 +21,7 @@ $valores = [
     'telefono'         => '',
 ];
 
+// Validación de los campos
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $valores['nombre']          = trim($_POST['nombre'] ?? '');
     $valores['apellidoPaterno'] = trim($_POST['apellidoPaterno'] ?? '');
@@ -41,7 +48,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     if (empty($errores)) {
-        // Verificar si el correo ya está registrado en la tabla usuario
+        // Registro: el correo no debe estar registrado; la contraseña se guarda cifrada
         $stmtCheck = $pdo->prepare("SELECT id_usuario FROM usuario WHERE correo = :correo LIMIT 1");
         $stmtCheck->execute([':correo' => $valores['correo']]);
 

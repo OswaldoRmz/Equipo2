@@ -1,10 +1,16 @@
 <?php
+// =====================================================================
+// ACERCA DE
+// Misión, visión, valores, preguntas frecuentes y datos de contacto de la empresa.
+// =====================================================================
 require_once 'config/conexion.php';
 
-// defined() evita un error si algún día la constante se mueve a config/conexion.php.
+// Rol con acceso al panel de administración (tabla rol)
 if (!defined('ROL_ADMINISTRADOR')) {
     define('ROL_ADMINISTRADOR', 1);
 }
+
+// Funciones de formato
 
 /**
  * Convierte el icono guardado en la tabla valor (ej. "circle-check") en una clase de Bootstrap Icons.
@@ -48,10 +54,11 @@ function urlMapa(?string $mapa): ?string {
     return preg_match('#^https://(www\.)?google\.[a-z.]+/maps/embed#i', $mapa) ? $mapa : null;
 }
 
+// Usuario en sesión y datos de la empresa
 $usuario = usuarioActual();
 $empresa = obtenerDatosEmpresa($pdo);
-// Rol real de la cuenta: el administrador conserva sus permisos y, además del menú normal,
-// ve el acceso a su panel (admin/dashboard.php) en el menú de su nombre.
+
+// Rol del usuario: el administrador ve además «Panel de administración» en el menú de su nombre
 $esAdministrador = $usuario !== null && (int)$usuario['id_rol'] === ROL_ADMINISTRADOR;
 
 // Nuestros valores (tabla valor) y Preguntas frecuentes (tabla faq), en el orden definido en la BD

@@ -1,17 +1,21 @@
 <?php
+// =====================================================================
+// INICIO
+// Página principal: equipos más prestados y servicios del catálogo.
+// =====================================================================
 require_once 'config/conexion.php';
 
+// Usuario en sesión y datos de la empresa (pie de página)
 $usuario = usuarioActual();
 $empresa = obtenerDatosEmpresa($pdo);
 
+// Rol del usuario: el administrador ve además «Panel de administración» en el menú de su nombre
 if (!defined('ROL_ADMINISTRADOR')) {
     define('ROL_ADMINISTRADOR', 1);
 }
-// Rol real de la cuenta: el administrador conserva sus permisos y, además del menú normal,
-// ve el acceso a su panel (admin/dashboard.php) en el menú de su nombre.
 $esAdministrador = $usuario !== null && (int)$usuario['id_rol'] === ROL_ADMINISTRADOR;
 
-// 1. Cargar los 3 equipos activos más prestados desde la base de datos
+// Equipos activos más prestados (3)
 $sqlEquipos = "
     SELECT
         e.id_equipo,
@@ -34,7 +38,7 @@ $sqlEquipos = "
 ";
 $equiposDestacados = $pdo->query($sqlEquipos)->fetchAll();
 
-// 2. Cargar los servicios populares activos desde la base de datos
+// Servicios activos del catálogo (los 4 primeros)
 $sqlServicios = "
     SELECT
         s.id_servicio,
@@ -425,7 +429,7 @@ $serviciosPopulares = $pdo->query($sqlServicios)->fetchAll();
             <a href="mailto:<?= htmlspecialchars($empresa['correo_contacto'] ?? 'contacto@techsolutions.com') ?>" class="footer-action-link">
               Enviar una consulta <i class="bi bi-arrow-right ms-1"></i>
             </a>
-            <a href="inventario.php#titulo-reglas-prestamo" class="footer-action-link">
+            <a href="acerca_de.php#preguntas-frecuentes" class="footer-action-link">
               Centro de ayuda <i class="bi bi-arrow-right ms-1"></i>
             </a>
           </div>

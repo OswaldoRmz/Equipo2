@@ -1,32 +1,30 @@
 <?php
+// =====================================================================
+// SERVICIOS
+// Catálogo de servicios con búsqueda, filtro y paginación, y formulario «Solicitar servicio».
+// =====================================================================
 require_once 'config/conexion.php';
+require_once 'includes/paginacion.php';
 
+// Usuario en sesión y datos de la empresa (pie de página)
 $usuario = usuarioActual();
 $empresa = obtenerDatosEmpresa($pdo);
 
-// Roles (tabla rol)
+// Rol con acceso al panel de administración (tabla rol)
 const ROL_ADMINISTRADOR = 1;
-const ROL_TECNICO       = 2;
 
 // Reglas del formulario "Solicitar servicio"
 const PRIORIDADES_SERVICIO = ['Baja', 'Media', 'Alta'];
 const ARCHIVO_MAX_BYTES    = 10 * 1024 * 1024; // 10 MB
 const CARPETA_ADJUNTOS     = 'uploads/servicios/';
 
-// Estados de orden_servicio (mismos valores que el ENUM de la BD)
-const ESTADOS_ORDEN      = ['Recibido', 'En Revisión', 'Esperando Piezas', 'Reparado', 'Entregado', 'Cancelado'];
-const ESTADOS_EN_PROCESO = ['En Revisión', 'Esperando Piezas'];
-const ESTADOS_RESUELTOS  = ['Reparado', 'Entregado'];
+// Servicios por página en el catálogo (3 filas de 3 tarjetas)
+const SERVICIOS_POR_PAGINA = 9;
 
-const SOLICITUDES_POR_PAGINA = 10;
-
-// Rol real de la cuenta: el administrador conserva sus permisos y, además del menú normal,
-// ve el acceso a su panel (admin/dashboard.php) en el menú de su nombre.
+// Rol del usuario: el administrador ve además «Panel de administración» en el menú de su nombre
 $esAdministrador = $usuario !== null && (int)$usuario['id_rol'] === ROL_ADMINISTRADOR;
-// En el sitio público todos (también el administrador) ven el catálogo y «Solicitar servicio».
-// La gestión de solicitudes y del catálogo se hace desde el panel admin/. El código de esa
-// vista sigue abajo sin borrarse: para volver a mostrarla aquí, cambia false por $esAdministrador.
-$esAdmin = false;
+
+// Funciones auxiliares
 
 /**
  * Identifica el tipo real de un archivo leyendo sus primeros bytes.
@@ -47,33 +45,16 @@ function detectarTipoArchivo(string $ruta): ?string {
 }
 
 /**
- * Formatea una fecha de la BD como "17 nov 2026".
- */
-function fechaCortaEs(string $fecha): string {
-    $meses = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
-    $ts = strtotime($fecha);
-    return date('j', $ts) . ' ' . $meses[(int)date('n', $ts) - 1] . ' ' . date('Y', $ts);
-}
-
-/**
- * Clase de color para cada estado de orden_servicio.
- */
-function claseEstadoOrden(string $estado): string {
-    return match ($estado) {
-        'Recibido'                        => 'status-pill-recibido',
-        'En Revisión', 'Esperando Piezas' => 'status-pill-proceso',
-        'Reparado', 'Entregado'           => 'status-pill-listo',
-        default                           => 'status-pill-cancelado',
-    };
-}
-
-/**
  * Construye una URL de servicios.php conservando los parámetros actuales.
- * Un valor null, '' o 0 quita ese parámetro. "servicio" solo se usa una vez (preseleccionar).
+ * Un valor null, '' o 0 quita ese parámetro. "servicio" solo se usa una vez (preseleccionar)
+ * y un filtro nuevo regresa a la página 1.
  */
 function urlServicios(array $cambios = []): string {
     $query = array_merge($_GET, $cambios);
     unset($query['servicio']);
+    if (!array_key_exists('pagina', $cambios) || (int)$cambios['pagina'] <= 1) {
+        unset($query['pagina']);
+    }
     $query = array_filter($query, fn($valor) => $valor !== null && $valor !== '' && $valor !== 0 && $valor !== '0');
     return 'servicios.php' . ($query ? '?' . http_build_query($query) : '');
 }
@@ -85,667 +66,234 @@ function claseCampo(array $errores, string $campo): string {
     return isset($errores[$campo]) ? ' is-invalid' : '';
 }
 
-/**
- * Iniciales del usuario para el avatar (ej. "Admin Principal" → "AP").
- */
-function inicialesUsuario(array $usuario): string {
-    $iniciales = mb_substr(trim($usuario['nombres']), 0, 1, 'UTF-8') . mb_substr(trim($usuario['apellidos']), 0, 1, 'UTF-8');
-    return $iniciales !== '' ? mb_strtoupper($iniciales, 'UTF-8') : 'U';
-}
-
-/**
- * Números de página a mostrar: 1 … 4 5 6 … 12
- */
-function paginasVisibles(int $actual, int $total): array {
-    if ($total <= 7) {
-        return range(1, $total);
-    }
-    $paginas = [1];
-    $inicio = max(2, $actual - 1);
-    $fin    = min($total - 1, $actual + 1);
-    if ($inicio > 2) {
-        $paginas[] = '…';
-    }
-    for ($i = $inicio; $i <= $fin; $i++) {
-        $paginas[] = $i;
-    }
-    if ($fin < $total - 1) {
-        $paginas[] = '…';
-    }
-    $paginas[] = $total;
-    return $paginas;
-}
-
-// Mensajes guardados antes de redirigir (evita repetir una acción al recargar)
-$mensajeExito = $_SESSION['flash_servicio'] ?? '';
-$mensajeError = $_SESSION['flash_servicio_error'] ?? '';
-unset($_SESSION['flash_servicio'], $_SESSION['flash_servicio_error']);
-
-// =====================================================================
-// VISTA DE ADMINISTRADOR: solicitudes y catálogo de servicios
-// =====================================================================
-if ($esAdmin) {
-    $vistaAdmin = (($_GET['vista'] ?? '') === 'catalogo') ? 'catalogo' : 'solicitudes';
-
-    // Técnicos activos (para asignar solicitudes)
-    $tecnicos = $pdo->query("
-        SELECT id_usuario, nombres, apellidos
-        FROM usuario
-        WHERE id_rol = " . ROL_TECNICO . " AND estado = 'Activo'
-        ORDER BY nombres ASC, apellidos ASC
-    ")->fetchAll();
-    $idsTecnicos = array_map('intval', array_column($tecnicos, 'id_usuario'));
-
-    // Categorías de tipo 'Servicio' (formulario de servicio)
-    $categoriasServicio = $pdo->query("SELECT id_categoria, nombre FROM categoria WHERE tipo = 'Servicio' ORDER BY nombre ASC")->fetchAll();
-    $idsCategorias = array_map('intval', array_column($categoriasServicio, 'id_categoria'));
-
-    // Formulario "Nuevo / Editar servicio"
-    $erroresServicio = [];
-    $valoresServicio = [
-        'id_servicio'     => 0,
-        'nombre'          => '',
-        'descripcion'     => '',
-        'precio_estimado' => '',
-        'id_categoria'    => '',
-        'estado'          => 'Activo',
-    ];
-    $abrirModalServicio = false;
-    $abrirDetalleId     = 0;
-    $detalleSolicitudes = [];
-
-    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-        $accion = $_POST['accion'] ?? '';
-
-        // ---------- Guardar cambios del detalle de una solicitud ----------
-        if ($accion === 'actualizar_solicitud') {
-            $idOrden      = (int)($_POST['id_orden'] ?? 0);
-            $estadoNuevo  = $_POST['estado'] ?? '';
-            $tecnicoTexto = trim($_POST['id_tecnico'] ?? '');
-            $comentario   = trim($_POST['comentario_interno'] ?? '');
-
-            $stmtOrden = $pdo->prepare("SELECT id_orden, folio, estado FROM orden_servicio WHERE id_orden = :id LIMIT 1");
-            $stmtOrden->execute([':id' => $idOrden]);
-            $orden = $stmtOrden->fetch();
-
-            if (!$orden) {
-                $mensajeError = 'La solicitud que intentas actualizar ya no existe.';
-            } elseif (!in_array($estadoNuevo, ESTADOS_ORDEN, true)) {
-                $mensajeError = 'Selecciona un estado válido para la solicitud.';
-                $abrirDetalleId = $idOrden;
-            } elseif ($tecnicoTexto !== '' && !in_array((int)$tecnicoTexto, $idsTecnicos, true)) {
-                $mensajeError = 'El técnico seleccionado no está disponible. Elige otro.';
-                $abrirDetalleId = $idOrden;
-            } elseif (mb_strlen($comentario, 'UTF-8') > 1000) {
-                $mensajeError = 'El comentario interno no puede superar los 1000 caracteres.';
-                $abrirDetalleId = $idOrden;
-            } else {
-                // fecha_entrega guarda cuándo se resolvió la solicitud (Reparado o Entregado)
-                $sqlFecha = '';
-                if ($estadoNuevo !== $orden['estado']) {
-                    $sqlFecha = in_array($estadoNuevo, ESTADOS_RESUELTOS, true)
-                        ? ', fecha_entrega = COALESCE(fecha_entrega, CURRENT_TIMESTAMP)'
-                        : ', fecha_entrega = NULL';
-                }
-
-                $stmtActualizar = $pdo->prepare("
-                    UPDATE orden_servicio
-                    SET id_tecnico = :id_tecnico,
-                        estado = :estado,
-                        comentario_interno = :comentario
-                        {$sqlFecha}
-                    WHERE id_orden = :id_orden
-                ");
-                $stmtActualizar->execute([
-                    ':id_tecnico' => $tecnicoTexto === '' ? null : (int)$tecnicoTexto,
-                    ':estado'     => $estadoNuevo,
-                    ':comentario' => $comentario === '' ? null : $comentario,
-                    ':id_orden'   => $idOrden,
-                ]);
-
-                $_SESSION['flash_servicio'] = "Se guardaron los cambios de la solicitud {$orden['folio']}.";
-                header('Location: ' . urlServicios());
-                exit;
-            }
-        }
-
-        // ---------- Crear o editar un servicio del catálogo ----------
-        if ($accion === 'guardar_servicio') {
-            $valoresServicio = [
-                'id_servicio'     => (int)($_POST['id_servicio'] ?? 0),
-                'nombre'          => trim($_POST['nombre'] ?? ''),
-                'descripcion'     => trim($_POST['descripcion'] ?? ''),
-                'precio_estimado' => trim(str_replace(',', '.', $_POST['precio_estimado'] ?? '')),
-                'id_categoria'    => trim($_POST['id_categoria'] ?? ''),
-                'estado'          => isset($_POST['estado']) ? 'Activo' : 'Inactivo',
-            ];
-
-            // Si es edición, el servicio debe existir
-            if ($valoresServicio['id_servicio'] > 0) {
-                $stmtExiste = $pdo->prepare("SELECT COUNT(*) FROM servicio WHERE id_servicio = :id");
-                $stmtExiste->execute([':id' => $valoresServicio['id_servicio']]);
-                if ((int)$stmtExiste->fetchColumn() === 0) {
-                    $mensajeError = 'El servicio que intentas editar ya no existe.';
-                    $valoresServicio['id_servicio'] = 0;
-                }
-            }
-
-            $largoNombre = mb_strlen($valoresServicio['nombre'], 'UTF-8');
-            if ($largoNombre === 0) {
-                $erroresServicio['nombre'] = 'Escribe el nombre del servicio.';
-            } elseif ($largoNombre < 3) {
-                $erroresServicio['nombre'] = 'El nombre debe tener al menos 3 caracteres.';
-            } elseif ($largoNombre > 100) {
-                $erroresServicio['nombre'] = 'El nombre no puede superar los 100 caracteres.';
-            } else {
-                $stmtDuplicado = $pdo->prepare("SELECT COUNT(*) FROM servicio WHERE LOWER(nombre) = LOWER(:nombre) AND id_servicio <> :id");
-                $stmtDuplicado->execute([':nombre' => $valoresServicio['nombre'], ':id' => $valoresServicio['id_servicio']]);
-                if ((int)$stmtDuplicado->fetchColumn() > 0) {
-                    $erroresServicio['nombre'] = 'Ya existe un servicio con ese nombre.';
-                }
-            }
-
-            if (!in_array((int)$valoresServicio['id_categoria'], $idsCategorias, true)) {
-                $erroresServicio['id_categoria'] = 'Selecciona la categoría del servicio.';
-            }
-
-            $precio = $valoresServicio['precio_estimado'];
-            if ($precio === '') {
-                $erroresServicio['precio_estimado'] = 'Escribe el precio estimado.';
-            } elseif (!preg_match('/^\d{1,8}(\.\d{1,2})?$/', $precio)) {
-                $erroresServicio['precio_estimado'] = 'Escribe un precio válido con máximo 2 decimales (ej. 450.50).';
-            }
-
-            if (mb_strlen($valoresServicio['descripcion'], 'UTF-8') > 500) {
-                $erroresServicio['descripcion'] = 'La descripción no puede superar los 500 caracteres.';
-            }
-
-            if (empty($erroresServicio) && $mensajeError === '') {
-                $datos = [
-                    ':nombre'       => $valoresServicio['nombre'],
-                    ':descripcion'  => $valoresServicio['descripcion'] === '' ? null : $valoresServicio['descripcion'],
-                    ':precio'       => $precio,
-                    ':id_categoria' => (int)$valoresServicio['id_categoria'],
-                    ':estado'       => $valoresServicio['estado'],
-                ];
-
-                if ($valoresServicio['id_servicio'] > 0) {
-                    $datos[':id'] = $valoresServicio['id_servicio'];
-                    $pdo->prepare("
-                        UPDATE servicio
-                        SET nombre = :nombre, descripcion = :descripcion, precio_estimado = :precio,
-                            id_categoria = :id_categoria, estado = :estado
-                        WHERE id_servicio = :id
-                    ")->execute($datos);
-                    $_SESSION['flash_servicio'] = "Se actualizó el servicio «{$valoresServicio['nombre']}».";
-                } else {
-                    $pdo->prepare("
-                        INSERT INTO servicio (nombre, descripcion, precio_estimado, id_categoria, estado)
-                        VALUES (:nombre, :descripcion, :precio, :id_categoria, :estado)
-                    ")->execute($datos);
-                    $_SESSION['flash_servicio'] = "Se agregó el servicio «{$valoresServicio['nombre']}» al catálogo.";
-                }
-
-                header('Location: ' . urlServicios(['vista' => 'catalogo']));
-                exit;
-            }
-
-            $abrirModalServicio = true;
-        }
-
-        // ---------- Activar / desactivar un servicio ----------
-        if ($accion === 'cambiar_disponibilidad') {
-            $idServicio  = (int)($_POST['id_servicio'] ?? 0);
-            $estadoNuevo = $_POST['estado'] ?? '';
-
-            $stmtServicio = $pdo->prepare("SELECT nombre FROM servicio WHERE id_servicio = :id LIMIT 1");
-            $stmtServicio->execute([':id' => $idServicio]);
-            $nombreServicio = $stmtServicio->fetchColumn();
-
-            if ($nombreServicio === false || !in_array($estadoNuevo, ['Activo', 'Inactivo'], true)) {
-                $_SESSION['flash_servicio_error'] = 'No se pudo cambiar la disponibilidad del servicio.';
-            } else {
-                $pdo->prepare("UPDATE servicio SET estado = :estado WHERE id_servicio = :id")
-                    ->execute([':estado' => $estadoNuevo, ':id' => $idServicio]);
-                $_SESSION['flash_servicio'] = $estadoNuevo === 'Activo'
-                    ? "«{$nombreServicio}» ya aparece en el catálogo para los clientes."
-                    : "«{$nombreServicio}» se ocultó del catálogo. Las solicitudes que ya tenía no cambian.";
-            }
-            header('Location: ' . urlServicios(['vista' => 'catalogo']));
-            exit;
-        }
-
-        // ---------- Eliminar un servicio sin solicitudes ----------
-        if ($accion === 'eliminar_servicio') {
-            $idServicio = (int)($_POST['id_servicio'] ?? 0);
-
-            $stmtServicio = $pdo->prepare("
-                SELECT s.nombre, COUNT(o.id_orden) AS total_solicitudes
-                FROM servicio s
-                LEFT JOIN orden_servicio o ON o.id_servicio = s.id_servicio
-                WHERE s.id_servicio = :id
-                GROUP BY s.id_servicio, s.nombre
-            ");
-            $stmtServicio->execute([':id' => $idServicio]);
-            $servicioEliminar = $stmtServicio->fetch();
-
-            if (!$servicioEliminar) {
-                $_SESSION['flash_servicio_error'] = 'El servicio que intentas eliminar ya no existe.';
-            } elseif ((int)$servicioEliminar['total_solicitudes'] > 0) {
-                $_SESSION['flash_servicio_error'] = "«{$servicioEliminar['nombre']}» tiene solicitudes registradas y no se puede eliminar. Desactívalo para ocultarlo del catálogo.";
-            } else {
-                $pdo->prepare("DELETE FROM servicio WHERE id_servicio = :id")->execute([':id' => $idServicio]);
-                $_SESSION['flash_servicio'] = "Se eliminó el servicio «{$servicioEliminar['nombre']}».";
-            }
-            header('Location: ' . urlServicios(['vista' => 'catalogo']));
-            exit;
-        }
-    }
-
-    // ---------- Resumen de solicitudes ----------
-    $listaEnProceso = "'" . implode("','", ESTADOS_EN_PROCESO) . "'";
-    $listaResueltos = "'" . implode("','", ESTADOS_RESUELTOS) . "'";
-
-    $totalNuevas    = (int)$pdo->query("SELECT COUNT(*) FROM orden_servicio WHERE estado = 'Recibido'")->fetchColumn();
-    $totalEnProceso = (int)$pdo->query("SELECT COUNT(*) FROM orden_servicio WHERE estado IN ({$listaEnProceso})")->fetchColumn();
-
-    $stmtResueltas = $pdo->prepare("
-        SELECT COUNT(*) FROM orden_servicio
-        WHERE estado IN ({$listaResueltos}) AND fecha_entrega >= :inicio AND fecha_entrega < :fin
-    ");
-    $stmtResueltas->execute([
-        ':inicio' => date('Y-m-01 00:00:00'),
-        ':fin'    => date('Y-m-01 00:00:00', strtotime('first day of next month')),
-    ]);
-    $totalResueltasMes = (int)$stmtResueltas->fetchColumn();
-
-    // Tiempo promedio de atención: de fecha_ingreso a fecha_entrega en solicitudes resueltas
-    $tiemposResueltas = $pdo->query("
-        SELECT fecha_ingreso, fecha_entrega FROM orden_servicio
-        WHERE estado IN ({$listaResueltos}) AND fecha_entrega IS NOT NULL
-    ")->fetchAll();
-    $textoTiempoPromedio = 'Sin datos';
-    if (count($tiemposResueltas) > 0) {
-        $segundos = 0;
-        foreach ($tiemposResueltas as $fila) {
-            $segundos += max(0, strtotime($fila['fecha_entrega']) - strtotime($fila['fecha_ingreso']));
-        }
-        $dias = $segundos / count($tiemposResueltas) / 86400;
-        $textoTiempoPromedio = number_format($dias, 1) . ($dias >= 0.95 && $dias < 1.05 ? ' día' : ' días');
-    }
-
-    if ($vistaAdmin === 'solicitudes') {
-        // ---------- Filtros de solicitudes ----------
-        $filtroTexto     = trim($_GET['q'] ?? '');
-        $filtroEstado    = in_array($_GET['estado'] ?? '', ESTADOS_ORDEN, true) ? $_GET['estado'] : '';
-        $filtroServicio  = $_GET['srv'] ?? '';
-        $filtroPrioridad = in_array($_GET['prioridad'] ?? '', PRIORIDADES_SERVICIO, true) ? $_GET['prioridad'] : '';
-
-        // Todos los servicios (activos e inactivos) para el filtro
-        $serviciosFiltro = $pdo->query("SELECT id_servicio, nombre FROM servicio ORDER BY nombre ASC")->fetchAll();
-
-        $where  = [];
-        $params = [];
-
-        if ($filtroTexto !== '') {
-            // Cada palabra debe aparecer en el folio, el nombre, los apellidos o el correo
-            $palabras = array_slice(preg_split('/\s+/', $filtroTexto), 0, 5);
-            foreach ($palabras as $i => $palabra) {
-                $where[] = "(o.folio LIKE :p{$i}a OR u.nombres LIKE :p{$i}b OR u.apellidos LIKE :p{$i}c OR u.correo LIKE :p{$i}d)";
-                $like = '%' . $palabra . '%';
-                $params[":p{$i}a"] = $like;
-                $params[":p{$i}b"] = $like;
-                $params[":p{$i}c"] = $like;
-                $params[":p{$i}d"] = $like;
-            }
-        }
-        if ($filtroEstado !== '') {
-            $where[] = "o.estado = :estado";
-            $params[':estado'] = $filtroEstado;
-        }
-        if ($filtroServicio === 'general') {
-            $where[] = "o.id_servicio IS NULL";
-        } elseif ((int)$filtroServicio > 0) {
-            $where[] = "o.id_servicio = :srv";
-            $params[':srv'] = (int)$filtroServicio;
-        } else {
-            $filtroServicio = '';
-        }
-        if ($filtroPrioridad !== '') {
-            $where[] = "o.prioridad = :prioridad";
-            $params[':prioridad'] = $filtroPrioridad;
-        }
-        $sqlWhere = $where ? 'WHERE ' . implode(' AND ', $where) : '';
-        $hayFiltros = ($filtroTexto !== '' || $filtroEstado !== '' || $filtroServicio !== '' || $filtroPrioridad !== '');
-
-        $stmtTotal = $pdo->prepare("
-            SELECT COUNT(*)
-            FROM orden_servicio o
-            INNER JOIN usuario u ON u.id_usuario = o.id_cliente
-            {$sqlWhere}
-        ");
-        $stmtTotal->execute($params);
-        $totalSolicitudes = (int)$stmtTotal->fetchColumn();
-
-        // ---------- Paginación ----------
-        $totalPaginas = max(1, (int)ceil($totalSolicitudes / SOLICITUDES_POR_PAGINA));
-        $paginaActual = min(max(1, (int)($_GET['pagina'] ?? 1)), $totalPaginas);
-        $desplazamiento = ($paginaActual - 1) * SOLICITUDES_POR_PAGINA;
-
-        $stmtSolicitudes = $pdo->prepare("
-            SELECT
-                o.id_orden, o.folio, o.equipo_receptor, o.falla_reportada, o.fecha_ingreso,
-                o.estado, o.prioridad, o.archivo_adjunto, o.id_tecnico, o.comentario_interno,
-                s.nombre AS servicio,
-                u.nombres AS cliente_nombres, u.apellidos AS cliente_apellidos,
-                u.correo AS cliente_correo, u.telefono AS cliente_telefono,
-                t.nombres AS tecnico_nombres, t.apellidos AS tecnico_apellidos
-            FROM orden_servicio o
-            INNER JOIN usuario u ON u.id_usuario = o.id_cliente
-            LEFT JOIN servicio s ON s.id_servicio = o.id_servicio
-            LEFT JOIN usuario t ON t.id_usuario = o.id_tecnico
-            {$sqlWhere}
-            ORDER BY o.fecha_ingreso DESC, o.id_orden DESC
-            LIMIT :limite OFFSET :desplazamiento
-        ");
-        foreach ($params as $clave => $valor) {
-            $stmtSolicitudes->bindValue($clave, $valor, is_int($valor) ? PDO::PARAM_INT : PDO::PARAM_STR);
-        }
-        $stmtSolicitudes->bindValue(':limite', SOLICITUDES_POR_PAGINA, PDO::PARAM_INT);
-        $stmtSolicitudes->bindValue(':desplazamiento', $desplazamiento, PDO::PARAM_INT);
-        $stmtSolicitudes->execute();
-        $solicitudesAdmin = $stmtSolicitudes->fetchAll();
-
-        // Datos de cada solicitud para el panel de detalle (se leen desde JavaScript)
-        $detalleSolicitudes = [];
-        foreach ($solicitudesAdmin as $sol) {
-            $detalleSolicitudes[(int)$sol['id_orden']] = [
-                'folio'        => $sol['folio'],
-                'fecha'        => fechaCortaEs($sol['fecha_ingreso']),
-                'estado'       => $sol['estado'],
-                'claseEstado'  => claseEstadoOrden($sol['estado']),
-                'cliente'      => trim($sol['cliente_nombres'] . ' ' . $sol['cliente_apellidos']),
-                'correo'       => $sol['cliente_correo'],
-                'telefono'     => $sol['cliente_telefono'],
-                'equipo'       => $sol['equipo_receptor'],
-                'servicio'     => $sol['servicio'] ?? 'Servicio general',
-                'prioridad'    => $sol['prioridad'],
-                'falla'        => $sol['falla_reportada'],
-                'archivo'      => $sol['archivo_adjunto'],
-                'idTecnico'    => $sol['id_tecnico'] !== null ? (string)$sol['id_tecnico'] : '',
-                'comentario'   => $sol['comentario_interno'] ?? '',
-            ];
-        }
-    } else {
-        // ---------- Catálogo de servicios ----------
-        $catalogoTexto = trim($_GET['cq'] ?? '');
-        $catalogoDisp  = in_array($_GET['disp'] ?? '', ['Activo', 'Inactivo'], true) ? $_GET['disp'] : '';
-
-        $where  = [];
-        $params = [];
-        if ($catalogoTexto !== '') {
-            $where[] = "(s.nombre LIKE :cq1 OR s.descripcion LIKE :cq2)";
-            $params[':cq1'] = '%' . $catalogoTexto . '%';
-            $params[':cq2'] = '%' . $catalogoTexto . '%';
-        }
-        if ($catalogoDisp !== '') {
-            $where[] = "s.estado = :disp";
-            $params[':disp'] = $catalogoDisp;
-        }
-        $sqlWhere = $where ? 'WHERE ' . implode(' AND ', $where) : '';
-
-        $stmtCatalogoAdmin = $pdo->prepare("
-            SELECT
-                s.id_servicio, s.nombre, s.descripcion, s.precio_estimado, s.id_categoria, s.estado,
-                c.nombre AS categoria,
-                COUNT(o.id_orden) AS total_solicitudes
-            FROM servicio s
-            INNER JOIN categoria c ON c.id_categoria = s.id_categoria
-            LEFT JOIN orden_servicio o ON o.id_servicio = s.id_servicio
-            {$sqlWhere}
-            GROUP BY s.id_servicio, s.nombre, s.descripcion, s.precio_estimado, s.id_categoria, s.estado, c.nombre
-            ORDER BY s.nombre ASC
-        ");
-        $stmtCatalogoAdmin->execute($params);
-        $catalogoAdmin = $stmtCatalogoAdmin->fetchAll();
-
-        $resumenCatalogo = $pdo->query("
-            SELECT
-                COUNT(*) AS total,
-                SUM(CASE WHEN estado = 'Activo' THEN 1 ELSE 0 END) AS activos
-            FROM servicio
-        ")->fetch();
-        $totalServicios    = (int)$resumenCatalogo['total'];
-        $totalActivos      = (int)$resumenCatalogo['activos'];
-        $totalInactivos    = $totalServicios - $totalActivos;
-    }
-}
-
-// =====================================================================
-// VISTA DE CLIENTE: catálogo y formulario "Solicitar servicio"
+// Formulario «Solicitar servicio»: servicios activos para la lista y valores iniciales
 // (el seguimiento de las solicitudes está en mis_solicitudes.php)
-// =====================================================================
-if (!$esAdmin) {
-    // Servicios activos (para el selector del formulario y para validar)
-    $serviciosActivos = $pdo->query("
-        SELECT id_servicio, nombre
-        FROM servicio
-        WHERE estado = 'Activo'
-        ORDER BY nombre ASC
-    ")->fetchAll();
-    $idsServiciosActivos = array_map('intval', array_column($serviciosActivos, 'id_servicio'));
+$mensajeError = '';
 
-    $erroresSolicitud = [];
-    $valoresSolicitud = [
-        'id_servicio'     => '',
-        'falla_reportada' => '',
-        'equipo_receptor' => '',
-        'prioridad'       => 'Media',
-    ];
-    $abrirModalSolicitud = false;
-    $pedirArchivoDeNuevo = false;
+$serviciosActivos = $pdo->query("
+    SELECT id_servicio, nombre
+    FROM servicio
+    WHERE estado = 'Activo'
+    ORDER BY nombre ASC
+")->fetchAll();
+$idsServiciosActivos = array_map('intval', array_column($serviciosActivos, 'id_servicio'));
 
-    // Si el archivo supera post_max_size, PHP descarta todo el formulario
-    if ($_SERVER['REQUEST_METHOD'] === 'POST' && empty($_POST) && (int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 0) {
-        $mensajeError = 'El archivo es demasiado grande. El tamaño máximo permitido es de 10 MB.';
+$erroresSolicitud = [];
+$valoresSolicitud = [
+    'id_servicio'     => '',
+    'falla_reportada' => '',
+    'equipo_receptor' => '',
+    'prioridad'       => 'Media',
+];
+$abrirModalSolicitud = false;
+$pedirArchivoDeNuevo = false;
+
+// Si el archivo supera post_max_size, PHP descarta todo el formulario
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && empty($_POST) && (int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 0) {
+    $mensajeError = 'El archivo es demasiado grande. El tamaño máximo permitido es de 10 MB.';
+}
+
+// Envío de la solicitud (requiere sesión iniciada)
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['accion'] ?? '') === 'solicitar_servicio') {
+    if (!$usuario) {
+        header('Location: login.php?redirect=servicios.php');
+        exit;
     }
 
-    // Procesar la solicitud de servicio SOLO si el usuario está logueado
-    if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['accion'] ?? '') === 'solicitar_servicio') {
-        if (!$usuario) {
-            header('Location: login.php?redirect=servicios.php');
+    $valoresSolicitud['id_servicio']     = trim($_POST['id_servicio'] ?? '');
+    $valoresSolicitud['falla_reportada'] = trim($_POST['falla_reportada'] ?? '');
+    $valoresSolicitud['equipo_receptor'] = trim($_POST['equipo_receptor'] ?? '');
+    $valoresSolicitud['prioridad']       = $_POST['prioridad'] ?? '';
+
+    // Validación de los campos: servicio del catálogo u "otro" (NULL), descripción, equipo, prioridad y archivo
+    $idServicio = null;
+    if ($valoresSolicitud['id_servicio'] === '') {
+        $erroresSolicitud['id_servicio'] = 'Selecciona el servicio que necesitas.';
+    } elseif ($valoresSolicitud['id_servicio'] !== 'otro') {
+        $idServicio = (int)$valoresSolicitud['id_servicio'];
+        if (!in_array($idServicio, $idsServiciosActivos, true)) {
+            $erroresSolicitud['id_servicio'] = 'El servicio seleccionado ya no está disponible. Elige otro.';
+        }
+    }
+
+    $largoFalla = mb_strlen($valoresSolicitud['falla_reportada'], 'UTF-8');
+    if ($largoFalla === 0) {
+        $erroresSolicitud['falla_reportada'] = 'Describe el problema para que podamos ayudarte.';
+    } elseif ($largoFalla < 10) {
+        $erroresSolicitud['falla_reportada'] = 'Agrega más detalle: escribe al menos 10 caracteres.';
+    } elseif ($largoFalla > 1000) {
+        $erroresSolicitud['falla_reportada'] = 'La descripción no puede superar los 1000 caracteres.';
+    }
+
+    $largoEquipo = mb_strlen($valoresSolicitud['equipo_receptor'], 'UTF-8');
+    if ($largoEquipo === 0) {
+        $erroresSolicitud['equipo_receptor'] = 'Indica el equipo que vamos a revisar.';
+    } elseif ($largoEquipo < 3) {
+        $erroresSolicitud['equipo_receptor'] = 'Escribe al menos 3 caracteres (por ejemplo, la marca y el modelo).';
+    } elseif ($largoEquipo > 100) {
+        $erroresSolicitud['equipo_receptor'] = 'El nombre del equipo no puede superar los 100 caracteres.';
+    }
+
+    if (!in_array($valoresSolicitud['prioridad'], PRIORIDADES_SERVICIO, true)) {
+        $erroresSolicitud['prioridad'] = 'Selecciona la prioridad de tu solicitud.';
+        $valoresSolicitud['prioridad'] = 'Media';
+    }
+
+    $archivo    = $_FILES['archivo'] ?? null;
+    $archivoExt = null;
+    if ($archivo && $archivo['error'] !== UPLOAD_ERR_NO_FILE) {
+        if (in_array($archivo['error'], [UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE], true) || $archivo['size'] > ARCHIVO_MAX_BYTES) {
+            $erroresSolicitud['archivo'] = 'El archivo supera el tamaño máximo de 10 MB.';
+        } elseif ($archivo['error'] !== UPLOAD_ERR_OK || !is_uploaded_file($archivo['tmp_name'])) {
+            $erroresSolicitud['archivo'] = 'No se pudo subir el archivo. Intenta seleccionarlo de nuevo.';
+        } else {
+            $archivoExt = detectarTipoArchivo($archivo['tmp_name']);
+            if ($archivoExt === null) {
+                $erroresSolicitud['archivo'] = 'Solo se permiten archivos PDF, JPG o PNG.';
+            }
+        }
+        // El navegador no conserva el archivo si la página se vuelve a mostrar con errores
+        if (!empty($erroresSolicitud) && !isset($erroresSolicitud['archivo'])) {
+            $pedirArchivoDeNuevo = true;
+        }
+    }
+
+    // Registro de la orden (folio TKT-AAAA-NNN) y del archivo adjunto
+    if (empty($erroresSolicitud)) {
+        $rutaArchivoGuardado = null;
+        $rutaArchivoBd       = null;
+
+        try {
+            if ($archivoExt !== null) {
+                $carpeta = __DIR__ . '/' . CARPETA_ADJUNTOS;
+                if (!is_dir($carpeta) && !mkdir($carpeta, 0775, true)) {
+                    throw new RuntimeException('No se pudo crear la carpeta ' . CARPETA_ADJUNTOS);
+                }
+                $nombreArchivo       = 'orden_' . bin2hex(random_bytes(8)) . '.' . $archivoExt;
+                $rutaArchivoGuardado = $carpeta . $nombreArchivo;
+                if (!move_uploaded_file($archivo['tmp_name'], $rutaArchivoGuardado)) {
+                    throw new RuntimeException('No se pudo guardar el archivo adjunto.');
+                }
+                $rutaArchivoBd = CARPETA_ADJUNTOS . $nombreArchivo;
+            }
+
+            $pdo->beginTransaction();
+
+            // Folio temporal único mientras se obtiene el id de la orden
+            $stmtInsert = $pdo->prepare("
+                INSERT INTO orden_servicio (folio, id_cliente, id_servicio, equipo_receptor, falla_reportada, prioridad, archivo_adjunto)
+                VALUES (:folio, :id_cliente, :id_servicio, :equipo_receptor, :falla_reportada, :prioridad, :archivo_adjunto)
+            ");
+            $stmtInsert->execute([
+                ':folio'           => 'TMP-' . bin2hex(random_bytes(8)),
+                ':id_cliente'      => $usuario['id_usuario'],
+                ':id_servicio'     => $idServicio,
+                ':equipo_receptor' => $valoresSolicitud['equipo_receptor'],
+                ':falla_reportada' => $valoresSolicitud['falla_reportada'],
+                ':prioridad'       => $valoresSolicitud['prioridad'],
+                ':archivo_adjunto' => $rutaArchivoBd,
+            ]);
+
+            // Folio definitivo con el mismo formato que los registros existentes: TKT-AAAA-NNN
+            $idOrden = (int)$pdo->lastInsertId();
+            $folio   = sprintf('TKT-%s-%03d', date('Y'), $idOrden);
+            $stmtFolio = $pdo->prepare("UPDATE orden_servicio SET folio = :folio WHERE id_orden = :id_orden");
+            $stmtFolio->execute([':folio' => $folio, ':id_orden' => $idOrden]);
+
+            $pdo->commit();
+
+            $_SESSION['flash_mis_solicitudes'] = "Solicitud de servicio registrada con el folio {$folio}. Aquí puedes darle seguimiento.";
+            header('Location: mis_solicitudes.php');
             exit;
-        }
-
-        $valoresSolicitud['id_servicio']     = trim($_POST['id_servicio'] ?? '');
-        $valoresSolicitud['falla_reportada'] = trim($_POST['falla_reportada'] ?? '');
-        $valoresSolicitud['equipo_receptor'] = trim($_POST['equipo_receptor'] ?? '');
-        $valoresSolicitud['prioridad']       = $_POST['prioridad'] ?? '';
-
-        // Servicio: uno del catálogo activo u "otro" (se guarda como NULL)
-        $idServicio = null;
-        if ($valoresSolicitud['id_servicio'] === '') {
-            $erroresSolicitud['id_servicio'] = 'Selecciona el servicio que necesitas.';
-        } elseif ($valoresSolicitud['id_servicio'] !== 'otro') {
-            $idServicio = (int)$valoresSolicitud['id_servicio'];
-            if (!in_array($idServicio, $idsServiciosActivos, true)) {
-                $erroresSolicitud['id_servicio'] = 'El servicio seleccionado ya no está disponible. Elige otro.';
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
             }
-        }
-
-        // Descripción del problema: 10 a 1000 caracteres
-        $largoFalla = mb_strlen($valoresSolicitud['falla_reportada'], 'UTF-8');
-        if ($largoFalla === 0) {
-            $erroresSolicitud['falla_reportada'] = 'Describe el problema para que podamos ayudarte.';
-        } elseif ($largoFalla < 10) {
-            $erroresSolicitud['falla_reportada'] = 'Agrega más detalle: escribe al menos 10 caracteres.';
-        } elseif ($largoFalla > 1000) {
-            $erroresSolicitud['falla_reportada'] = 'La descripción no puede superar los 1000 caracteres.';
-        }
-
-        // Equipo: 3 a 100 caracteres (columna equipo_receptor)
-        $largoEquipo = mb_strlen($valoresSolicitud['equipo_receptor'], 'UTF-8');
-        if ($largoEquipo === 0) {
-            $erroresSolicitud['equipo_receptor'] = 'Indica el equipo que vamos a revisar.';
-        } elseif ($largoEquipo < 3) {
-            $erroresSolicitud['equipo_receptor'] = 'Escribe al menos 3 caracteres (por ejemplo, la marca y el modelo).';
-        } elseif ($largoEquipo > 100) {
-            $erroresSolicitud['equipo_receptor'] = 'El nombre del equipo no puede superar los 100 caracteres.';
-        }
-
-        // Prioridad
-        if (!in_array($valoresSolicitud['prioridad'], PRIORIDADES_SERVICIO, true)) {
-            $erroresSolicitud['prioridad'] = 'Selecciona la prioridad de tu solicitud.';
-            $valoresSolicitud['prioridad'] = 'Media';
-        }
-
-        // Archivo adjunto (opcional): PDF, JPG o PNG de máximo 10 MB
-        $archivo    = $_FILES['archivo'] ?? null;
-        $archivoExt = null;
-        if ($archivo && $archivo['error'] !== UPLOAD_ERR_NO_FILE) {
-            if (in_array($archivo['error'], [UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE], true) || $archivo['size'] > ARCHIVO_MAX_BYTES) {
-                $erroresSolicitud['archivo'] = 'El archivo supera el tamaño máximo de 10 MB.';
-            } elseif ($archivo['error'] !== UPLOAD_ERR_OK || !is_uploaded_file($archivo['tmp_name'])) {
-                $erroresSolicitud['archivo'] = 'No se pudo subir el archivo. Intenta seleccionarlo de nuevo.';
-            } else {
-                $archivoExt = detectarTipoArchivo($archivo['tmp_name']);
-                if ($archivoExt === null) {
-                    $erroresSolicitud['archivo'] = 'Solo se permiten archivos PDF, JPG o PNG.';
-                }
+            if ($rutaArchivoGuardado !== null && is_file($rutaArchivoGuardado)) {
+                unlink($rutaArchivoGuardado);
             }
-            // El navegador no conserva el archivo si la página se vuelve a mostrar con errores
-            if (!empty($erroresSolicitud) && !isset($erroresSolicitud['archivo'])) {
-                $pedirArchivoDeNuevo = true;
-            }
+            error_log('servicios.php — error al registrar la solicitud: ' . $e->getMessage());
+            $mensajeError = 'No pudimos registrar tu solicitud. Intenta de nuevo en unos minutos.';
+            $pedirArchivoDeNuevo = ($archivoExt !== null);
         }
+    }
 
-        if (empty($erroresSolicitud)) {
-            $rutaArchivoGuardado = null;
-            $rutaArchivoBd       = null;
+    $abrirModalSolicitud = true;
+}
 
-            try {
-                if ($archivoExt !== null) {
-                    $carpeta = __DIR__ . '/' . CARPETA_ADJUNTOS;
-                    if (!is_dir($carpeta) && !mkdir($carpeta, 0775, true)) {
-                        throw new RuntimeException('No se pudo crear la carpeta ' . CARPETA_ADJUNTOS);
-                    }
-                    $nombreArchivo       = 'orden_' . bin2hex(random_bytes(8)) . '.' . $archivoExt;
-                    $rutaArchivoGuardado = $carpeta . $nombreArchivo;
-                    if (!move_uploaded_file($archivo['tmp_name'], $rutaArchivoGuardado)) {
-                        throw new RuntimeException('No se pudo guardar el archivo adjunto.');
-                    }
-                    $rutaArchivoBd = CARPETA_ADJUNTOS . $nombreArchivo;
-                }
-
-                $pdo->beginTransaction();
-
-                // Folio temporal único mientras se obtiene el id de la orden
-                $stmtInsert = $pdo->prepare("
-                    INSERT INTO orden_servicio (folio, id_cliente, id_servicio, equipo_receptor, falla_reportada, prioridad, archivo_adjunto)
-                    VALUES (:folio, :id_cliente, :id_servicio, :equipo_receptor, :falla_reportada, :prioridad, :archivo_adjunto)
-                ");
-                $stmtInsert->execute([
-                    ':folio'           => 'TMP-' . bin2hex(random_bytes(8)),
-                    ':id_cliente'      => $usuario['id_usuario'],
-                    ':id_servicio'     => $idServicio,
-                    ':equipo_receptor' => $valoresSolicitud['equipo_receptor'],
-                    ':falla_reportada' => $valoresSolicitud['falla_reportada'],
-                    ':prioridad'       => $valoresSolicitud['prioridad'],
-                    ':archivo_adjunto' => $rutaArchivoBd,
-                ]);
-
-                // Folio definitivo con el mismo formato que los registros existentes: TKT-AAAA-NNN
-                $idOrden = (int)$pdo->lastInsertId();
-                $folio   = sprintf('TKT-%s-%03d', date('Y'), $idOrden);
-                $stmtFolio = $pdo->prepare("UPDATE orden_servicio SET folio = :folio WHERE id_orden = :id_orden");
-                $stmtFolio->execute([':folio' => $folio, ':id_orden' => $idOrden]);
-
-                $pdo->commit();
-
-                $_SESSION['flash_mis_solicitudes'] = "Solicitud de servicio registrada con el folio {$folio}. Aquí puedes darle seguimiento.";
-                header('Location: mis_solicitudes.php');
-                exit;
-            } catch (Throwable $e) {
-                if ($pdo->inTransaction()) {
-                    $pdo->rollBack();
-                }
-                if ($rutaArchivoGuardado !== null && is_file($rutaArchivoGuardado)) {
-                    unlink($rutaArchivoGuardado);
-                }
-                error_log('servicios.php — error al registrar la solicitud: ' . $e->getMessage());
-                $mensajeError = 'No pudimos registrar tu solicitud. Intenta de nuevo en unos minutos.';
-                $pedirArchivoDeNuevo = ($archivoExt !== null);
-            }
-        }
-
+// Abrir el formulario con un servicio ya elegido (por ejemplo, desde el inicio: servicios.php?servicio=2)
+$servicioDesdeUrl = (int)($_GET['servicio'] ?? 0);
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && $servicioDesdeUrl > 0 && in_array($servicioDesdeUrl, $idsServiciosActivos, true)) {
+    if ($usuario) {
+        $valoresSolicitud['id_servicio'] = (string)$servicioDesdeUrl;
         $abrirModalSolicitud = true;
     }
-
-    // Abrir el formulario con un servicio ya elegido (por ejemplo, desde el inicio: servicios.php?servicio=2)
-    $servicioDesdeUrl = (int)($_GET['servicio'] ?? 0);
-    if ($_SERVER['REQUEST_METHOD'] === 'GET' && $servicioDesdeUrl > 0 && in_array($servicioDesdeUrl, $idsServiciosActivos, true)) {
-        if ($usuario) {
-            $valoresSolicitud['id_servicio'] = (string)$servicioDesdeUrl;
-            $abrirModalSolicitud = true;
-        }
-    }
-    $abrirModalSesion = (!$usuario && $servicioDesdeUrl > 0);
-
-    // Parámetros de búsqueda y filtro
-    $busqueda     = trim($_GET['q'] ?? '');
-    $catSeleccion = (int)($_GET['categoria'] ?? 0);
-
-    // Categorías de tipo 'Servicio' desde BD
-    $categoriasServicio = $pdo->query("SELECT id_categoria, nombre FROM categoria WHERE tipo = 'Servicio' ORDER BY id_categoria ASC")->fetchAll();
-
-    // Catálogo de servicios activos con su número de solicitudes
-    $where  = ["s.estado = 'Activo'"];
-    $params = [];
-
-    if ($busqueda !== '') {
-        $where[] = "(s.nombre LIKE :q1 OR s.descripcion LIKE :q2 OR c.nombre LIKE :q3)";
-        $like = '%' . $busqueda . '%';
-        $params[':q1'] = $like;
-        $params[':q2'] = $like;
-        $params[':q3'] = $like;
-    }
-
-    if ($catSeleccion > 0) {
-        $where[] = "s.id_categoria = :cat";
-        $params[':cat'] = $catSeleccion;
-    }
-
-    $sqlCatalogo = "
-        SELECT
-            s.id_servicio,
-            s.nombre,
-            s.descripcion,
-            s.precio_estimado,
-            c.nombre AS categoria,
-            COUNT(o.id_orden) AS total_solicitudes
-        FROM servicio s
-        INNER JOIN categoria c ON s.id_categoria = c.id_categoria
-        LEFT JOIN orden_servicio o ON o.id_servicio = s.id_servicio
-        WHERE " . implode(' AND ', $where) . "
-        GROUP BY s.id_servicio, s.nombre, s.descripcion, s.precio_estimado, c.nombre
-        ORDER BY total_solicitudes DESC, s.id_servicio ASC
-    ";
-    $stmtCatalogo = $pdo->prepare($sqlCatalogo);
-    $stmtCatalogo->execute($params);
-    $servicios = $stmtCatalogo->fetchAll();
-
-    // Servicio con más solicitudes (insignia "Más solicitado"), sin importar el filtro aplicado
-    $idMasSolicitado = $pdo->query("
-        SELECT o.id_servicio
-        FROM orden_servicio o
-        INNER JOIN servicio s ON s.id_servicio = o.id_servicio
-        WHERE s.estado = 'Activo'
-        GROUP BY o.id_servicio
-        ORDER BY COUNT(*) DESC, o.id_servicio ASC
-        LIMIT 1
-    ")->fetchColumn();
-    $idMasSolicitado = ($idMasSolicitado !== false) ? (int)$idMasSolicitado : 0;
 }
+$abrirModalSesion = (!$usuario && $servicioDesdeUrl > 0);
+
+// Catálogo: búsqueda y filtro por categoría
+$busqueda     = trim($_GET['q'] ?? '');
+$catSeleccion = (int)($_GET['categoria'] ?? 0);
+
+// Categorías de servicio para los filtros
+$categoriasServicio = $pdo->query("SELECT id_categoria, nombre FROM categoria WHERE tipo = 'Servicio' ORDER BY id_categoria ASC")->fetchAll();
+
+// Catálogo de servicios activos con su número de solicitudes
+$where  = ["s.estado = 'Activo'"];
+$params = [];
+
+if ($busqueda !== '') {
+    $where[] = "(s.nombre LIKE :q1 OR s.descripcion LIKE :q2 OR c.nombre LIKE :q3)";
+    $like = '%' . $busqueda . '%';
+    $params[':q1'] = $like;
+    $params[':q2'] = $like;
+    $params[':q3'] = $like;
+}
+
+if ($catSeleccion > 0) {
+    $where[] = "s.id_categoria = :cat";
+    $params[':cat'] = $catSeleccion;
+}
+
+// Paginación: total de servicios con los filtros y solo los de la página actual
+$stmtTotal = $pdo->prepare("
+    SELECT COUNT(*)
+    FROM servicio s
+    INNER JOIN categoria c ON s.id_categoria = c.id_categoria
+    WHERE " . implode(' AND ', $where));
+$stmtTotal->execute($params);
+$paginacion = calcularPaginacion((int)$stmtTotal->fetchColumn(), SERVICIOS_POR_PAGINA);
+
+$sqlCatalogo = "
+    SELECT
+        s.id_servicio,
+        s.nombre,
+        s.descripcion,
+        s.precio_estimado,
+        c.nombre AS categoria,
+        COUNT(o.id_orden) AS total_solicitudes
+    FROM servicio s
+    INNER JOIN categoria c ON s.id_categoria = c.id_categoria
+    LEFT JOIN orden_servicio o ON o.id_servicio = s.id_servicio
+    WHERE " . implode(' AND ', $where) . "
+    GROUP BY s.id_servicio, s.nombre, s.descripcion, s.precio_estimado, c.nombre
+    ORDER BY total_solicitudes DESC, s.id_servicio ASC
+" . limitePagina($paginacion);
+$stmtCatalogo = $pdo->prepare($sqlCatalogo);
+$stmtCatalogo->execute($params);
+$servicios = $stmtCatalogo->fetchAll();
+
+// Servicio con más solicitudes (insignia "Más solicitado"), sin importar el filtro aplicado
+$idMasSolicitado = $pdo->query("
+    SELECT o.id_servicio
+    FROM orden_servicio o
+    INNER JOIN servicio s ON s.id_servicio = o.id_servicio
+    WHERE s.estado = 'Activo'
+    GROUP BY o.id_servicio
+    ORDER BY COUNT(*) DESC, o.id_servicio ASC
+    LIMIT 1
+")->fetchColumn();
+$idMasSolicitado = ($idMasSolicitado !== false) ? (int)$idMasSolicitado : 0;
 ?>
 <!DOCTYPE html>
 <html lang="es">
@@ -850,406 +398,9 @@ if (!$esAdmin) {
   </header>
 
   <main>
-  <?php if ($esAdmin): ?>
-    <!-- ================= ADMINISTRADOR: TÍTULO, RESUMEN Y PESTAÑAS ================= -->
-    <section class="pt-4 pb-3 bg-white" aria-labelledby="titulo-gestion-servicios">
-      <div class="container">
-        <?php if ($mensajeExito !== ''): ?>
-          <div class="alert alert-success alert-dismissible fade show" role="alert">
-            <i class="bi bi-check-circle me-1"></i> <?= htmlspecialchars($mensajeExito) ?>
-            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Cerrar"></button>
-          </div>
-        <?php endif; ?>
-
-        <?php if ($mensajeError !== ''): ?>
-          <div class="alert alert-danger alert-dismissible fade show" role="alert">
-            <i class="bi bi-exclamation-circle me-1"></i> <?= htmlspecialchars($mensajeError) ?>
-            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Cerrar"></button>
-          </div>
-        <?php endif; ?>
-
-        <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-start gap-3 mb-4">
-          <div>
-            <h1 id="titulo-gestion-servicios" class="page-title">Gestión de servicios</h1>
-            <p class="page-subtitle mb-0">Gestiona solicitudes, asigna técnicos y organiza tu catálogo.</p>
-          </div>
-          <button
-            type="button"
-            class="btn btn-card-loan admin-primary-btn flex-shrink-0"
-            data-bs-toggle="modal"
-            data-bs-target="#modalServicioAdmin"
-            data-modo="nuevo"
-          >
-            <i class="bi bi-plus-lg me-1"></i> Nuevo servicio
-          </button>
-        </div>
-
-        <!-- Resumen de solicitudes (desde BD) -->
-        <div class="row g-3">
-          <div class="col-6 col-lg-3">
-            <div class="admin-stat-card is-highlighted h-100">
-              <span class="admin-stat-label">Solicitudes nuevas</span>
-              <strong class="admin-stat-value"><?= $totalNuevas ?></strong>
-            </div>
-          </div>
-          <div class="col-6 col-lg-3">
-            <div class="admin-stat-card h-100">
-              <span class="admin-stat-label">En proceso</span>
-              <strong class="admin-stat-value"><?= $totalEnProceso ?></strong>
-            </div>
-          </div>
-          <div class="col-6 col-lg-3">
-            <div class="admin-stat-card h-100">
-              <span class="admin-stat-label">Resueltas este mes</span>
-              <strong class="admin-stat-value"><?= $totalResueltasMes ?></strong>
-            </div>
-          </div>
-          <div class="col-6 col-lg-3">
-            <div class="admin-stat-card h-100">
-              <span class="admin-stat-label">Tiempo promedio de atención</span>
-              <strong class="admin-stat-value"><?= htmlspecialchars($textoTiempoPromedio) ?></strong>
-            </div>
-          </div>
-        </div>
-
-        <!-- Pestañas -->
-        <nav class="admin-tabs mt-4" aria-label="Secciones de gestión de servicios">
-          <a
-            href="servicios.php"
-            class="admin-tab <?= $vistaAdmin === 'solicitudes' ? 'active' : '' ?>"
-            <?= $vistaAdmin === 'solicitudes' ? 'aria-current="page"' : '' ?>
-          >Solicitudes</a>
-          <a
-            href="servicios.php?vista=catalogo"
-            class="admin-tab <?= $vistaAdmin === 'catalogo' ? 'active' : '' ?>"
-            <?= $vistaAdmin === 'catalogo' ? 'aria-current="page"' : '' ?>
-          >Catálogo de servicios</a>
-        </nav>
-      </div>
-    </section>
-
-    <?php if ($vistaAdmin === 'solicitudes'): ?>
-    <!-- ================= ADMINISTRADOR: SOLICITUDES ================= -->
-    <section class="pb-5 bg-white" aria-label="Solicitudes de servicio">
-      <div class="container">
-        <!-- Filtros -->
-        <form action="servicios.php" method="GET" class="row g-3 align-items-end" id="filtrosSolicitudes" role="search">
-          <div class="col-lg-5">
-            <label for="filtro-q" class="admin-filter-label">Buscar solicitudes</label>
-            <div class="search-input-wrapper">
-              <i class="bi bi-search search-icon"></i>
-              <input
-                type="search"
-                id="filtro-q"
-                name="q"
-                value="<?= htmlspecialchars($filtroTexto) ?>"
-                class="form-control search-input"
-                placeholder="Buscar por folio, nombre o correo"
-                maxlength="100"
-              />
-            </div>
-          </div>
-          <div class="col-sm-4 col-lg">
-            <label for="filtro-estado" class="admin-filter-label">Estado</label>
-            <select id="filtro-estado" name="estado" class="form-select admin-select js-autoenviar">
-              <option value="">Todos los estados</option>
-              <?php foreach (ESTADOS_ORDEN as $estado): ?>
-                <option value="<?= htmlspecialchars($estado) ?>" <?= $filtroEstado === $estado ? 'selected' : '' ?>><?= htmlspecialchars($estado) ?></option>
-              <?php endforeach; ?>
-            </select>
-          </div>
-          <div class="col-sm-4 col-lg">
-            <label for="filtro-servicio" class="admin-filter-label">Servicio</label>
-            <select id="filtro-servicio" name="srv" class="form-select admin-select js-autoenviar">
-              <option value="">Todos los servicios</option>
-              <?php foreach ($serviciosFiltro as $opcion): ?>
-                <option value="<?= (int)$opcion['id_servicio'] ?>" <?= $filtroServicio === (string)$opcion['id_servicio'] ? 'selected' : '' ?>><?= htmlspecialchars($opcion['nombre']) ?></option>
-              <?php endforeach; ?>
-              <option value="general" <?= $filtroServicio === 'general' ? 'selected' : '' ?>>Servicio general</option>
-            </select>
-          </div>
-          <div class="col-sm-4 col-lg">
-            <label for="filtro-prioridad" class="admin-filter-label">Prioridad</label>
-            <select id="filtro-prioridad" name="prioridad" class="form-select admin-select js-autoenviar">
-              <option value="">Todas las prioridades</option>
-              <?php foreach (PRIORIDADES_SERVICIO as $prioridad): ?>
-                <option value="<?= $prioridad ?>" <?= $filtroPrioridad === $prioridad ? 'selected' : '' ?>><?= $prioridad ?></option>
-              <?php endforeach; ?>
-            </select>
-          </div>
-          <noscript>
-            <div class="col-12"><button type="submit" class="btn btn-card-alt px-4">Aplicar filtros</button></div>
-          </noscript>
-        </form>
-
-        <?php if ($hayFiltros): ?>
-          <div class="mt-3">
-            <a href="servicios.php" class="btn-ver-todas"><i class="bi bi-x-circle me-1"></i>Quitar filtros</a>
-          </div>
-        <?php endif; ?>
-
-        <!-- Tabla de solicitudes (desde BD) -->
-        <div class="admin-table-card mt-3">
-          <div class="table-responsive">
-            <table class="table admin-table align-middle mb-0">
-              <thead>
-                <tr>
-                  <th scope="col">Folio</th>
-                  <th scope="col">Solicitante</th>
-                  <th scope="col">Correo</th>
-                  <th scope="col">Servicio</th>
-                  <th scope="col">Fecha</th>
-                  <th scope="col">Prioridad</th>
-                  <th scope="col">Técnico asignado</th>
-                  <th scope="col">Estado</th>
-                  <th scope="col" class="text-center">Acciones</th>
-                </tr>
-              </thead>
-              <tbody>
-                <?php if (count($solicitudesAdmin) === 0): ?>
-                  <tr>
-                    <td colspan="9" class="text-center py-5 admin-empty">
-                      <?= $hayFiltros ? 'No hay solicitudes que coincidan con los filtros.' : 'Todavía no hay solicitudes de servicio registradas.' ?>
-                    </td>
-                  </tr>
-                <?php endif; ?>
-
-                <?php foreach ($solicitudesAdmin as $sol): ?>
-                  <?php
-                    $idOrden = (int)$sol['id_orden'];
-                    $tecnicoNombre = $sol['id_tecnico'] !== null
-                        ? trim($sol['tecnico_nombres'] . ' ' . $sol['tecnico_apellidos'])
-                        : '';
-                  ?>
-                  <tr data-fila-id="<?= $idOrden ?>">
-                    <td class="fw-semibold admin-folio"><?= htmlspecialchars($sol['folio']) ?></td>
-                    <td><?= htmlspecialchars(trim($sol['cliente_nombres'] . ' ' . $sol['cliente_apellidos'])) ?></td>
-                    <td class="admin-cell-muted text-truncate admin-cell-email" title="<?= htmlspecialchars($sol['cliente_correo']) ?>">
-                      <?= htmlspecialchars($sol['cliente_correo']) ?>
-                    </td>
-                    <td><?= htmlspecialchars($sol['servicio'] ?? 'Servicio general') ?></td>
-                    <td class="text-nowrap"><?= date('d/m/y', strtotime($sol['fecha_ingreso'])) ?></td>
-                    <td><?= htmlspecialchars($sol['prioridad']) ?></td>
-                    <td class="<?= $tecnicoNombre === '' ? 'admin-cell-muted' : '' ?>">
-                      <?= $tecnicoNombre === '' ? 'Sin asignar' : htmlspecialchars($tecnicoNombre) ?>
-                    </td>
-                    <td>
-                      <span class="status-pill status-pill-sm <?= claseEstadoOrden($sol['estado']) ?>">
-                        <?= htmlspecialchars($sol['estado']) ?>
-                      </span>
-                    </td>
-                    <td>
-                      <div class="d-flex justify-content-center gap-1">
-                        <button type="button" class="table-action" data-bs-toggle="offcanvas" data-bs-target="#panelSolicitud" data-id="<?= $idOrden ?>" data-enfoque="ver">
-                          <span class="table-action-icon"><i class="bi bi-eye"></i></span>
-                          <span class="table-action-label">Ver</span>
-                        </button>
-                        <button type="button" class="table-action" data-bs-toggle="offcanvas" data-bs-target="#panelSolicitud" data-id="<?= $idOrden ?>" data-enfoque="tecnico">
-                          <span class="table-action-icon"><i class="bi bi-person-plus"></i></span>
-                          <span class="table-action-label">Asignar</span>
-                        </button>
-                        <button type="button" class="table-action" data-bs-toggle="offcanvas" data-bs-target="#panelSolicitud" data-id="<?= $idOrden ?>" data-enfoque="estado">
-                          <span class="table-action-icon"><i class="bi bi-arrow-repeat"></i></span>
-                          <span class="table-action-label">Cambiar<br />estado</span>
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                <?php endforeach; ?>
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <!-- Paginación -->
-        <?php if ($totalSolicitudes > 0): ?>
-          <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-3 mt-3">
-            <span class="pagination-summary">
-              Mostrando <?= $desplazamiento + 1 ?>–<?= $desplazamiento + count($solicitudesAdmin) ?> de <?= $totalSolicitudes ?> solicitudes
-            </span>
-            <?php if ($totalPaginas > 1): ?>
-              <nav aria-label="Páginas de solicitudes">
-                <ul class="d-flex flex-wrap gap-1 list-unstyled mb-0">
-                  <li>
-                    <?php if ($paginaActual > 1): ?>
-                      <a class="pagination-btn d-inline-block text-decoration-none" href="<?= htmlspecialchars(urlServicios(['pagina' => $paginaActual - 1])) ?>">Anterior</a>
-                    <?php else: ?>
-                      <span class="pagination-btn d-inline-block disabled" aria-disabled="true">Anterior</span>
-                    <?php endif; ?>
-                  </li>
-                  <?php foreach (paginasVisibles($paginaActual, $totalPaginas) as $pagina): ?>
-                    <li>
-                      <?php if ($pagina === '…'): ?>
-                        <span class="pagination-btn d-inline-block disabled">…</span>
-                      <?php else: ?>
-                        <a
-                          class="pagination-btn d-inline-block text-decoration-none <?= $pagina === $paginaActual ? 'active' : '' ?>"
-                          href="<?= htmlspecialchars(urlServicios(['pagina' => $pagina === 1 ? null : $pagina])) ?>"
-                          <?= $pagina === $paginaActual ? 'aria-current="page"' : '' ?>
-                        ><?= $pagina ?></a>
-                      <?php endif; ?>
-                    </li>
-                  <?php endforeach; ?>
-                  <li>
-                    <?php if ($paginaActual < $totalPaginas): ?>
-                      <a class="pagination-btn d-inline-block text-decoration-none" href="<?= htmlspecialchars(urlServicios(['pagina' => $paginaActual + 1])) ?>">Siguiente</a>
-                    <?php else: ?>
-                      <span class="pagination-btn d-inline-block disabled" aria-disabled="true">Siguiente</span>
-                    <?php endif; ?>
-                  </li>
-                </ul>
-              </nav>
-            <?php endif; ?>
-          </div>
-        <?php endif; ?>
-      </div>
-    </section>
-    <?php else: ?>
-    <!-- ================= ADMINISTRADOR: CATÁLOGO DE SERVICIOS ================= -->
-    <section class="pb-5 bg-white" aria-label="Catálogo de servicios">
-      <div class="container">
-        <form action="servicios.php" method="GET" class="row g-3 align-items-end" role="search">
-          <input type="hidden" name="vista" value="catalogo" />
-          <div class="col-lg-8">
-            <label for="catalogo-q" class="admin-filter-label">Buscar servicios</label>
-            <div class="search-input-wrapper">
-              <i class="bi bi-search search-icon"></i>
-              <input
-                type="search"
-                id="catalogo-q"
-                name="cq"
-                value="<?= htmlspecialchars($catalogoTexto) ?>"
-                class="form-control search-input"
-                placeholder="Buscar por nombre de servicio"
-                maxlength="100"
-              />
-            </div>
-          </div>
-          <div class="col-lg-4">
-            <label for="catalogo-disp" class="admin-filter-label">Disponibilidad</label>
-            <select id="catalogo-disp" name="disp" class="form-select admin-select js-autoenviar">
-              <option value="">Todos los servicios</option>
-              <option value="Activo" <?= $catalogoDisp === 'Activo' ? 'selected' : '' ?>>Solo activos</option>
-              <option value="Inactivo" <?= $catalogoDisp === 'Inactivo' ? 'selected' : '' ?>>Solo inactivos</option>
-            </select>
-          </div>
-        </form>
-
-        <div class="admin-table-card mt-3">
-          <div class="table-responsive">
-            <table class="table admin-table catalog-table align-middle mb-0">
-              <thead>
-                <tr>
-                  <th scope="col">Servicio</th>
-                  <th scope="col">Disponibilidad</th>
-                  <th scope="col">Acciones</th>
-                </tr>
-              </thead>
-              <tbody>
-                <?php if (count($catalogoAdmin) === 0): ?>
-                  <tr>
-                    <td colspan="3" class="text-center py-5 admin-empty">
-                      <?= ($catalogoTexto !== '' || $catalogoDisp !== '') ? 'No hay servicios que coincidan con la búsqueda.' : 'Aún no hay servicios en el catálogo. Agrega el primero con «Nuevo servicio».' ?>
-                    </td>
-                  </tr>
-                <?php endif; ?>
-
-                <?php foreach ($catalogoAdmin as $srv): ?>
-                  <?php
-                    $idServicio = (int)$srv['id_servicio'];
-                    $activo = ($srv['estado'] === 'Activo');
-                    $totalSolicitudesSrv = (int)$srv['total_solicitudes'];
-                    $datosServicio = [
-                        'id_servicio'     => $idServicio,
-                        'nombre'          => $srv['nombre'],
-                        'descripcion'     => $srv['descripcion'] ?? '',
-                        'precio_estimado' => number_format((float)$srv['precio_estimado'], 2, '.', ''),
-                        'id_categoria'    => (string)$srv['id_categoria'],
-                        'estado'          => $srv['estado'],
-                    ];
-                  ?>
-                  <tr>
-                    <td class="catalog-cell-main">
-                      <div class="catalog-name"><?= htmlspecialchars($srv['nombre']) ?></div>
-                      <div class="catalog-desc"><?= htmlspecialchars($srv['descripcion'] ?: 'Sin descripción.') ?></div>
-                      <div class="catalog-meta">
-                        <?= htmlspecialchars($srv['categoria']) ?>
-                        &middot; $<?= number_format((float)$srv['precio_estimado'], 2) ?> MXN
-                        &middot; <?= $totalSolicitudesSrv ?> solicitud<?= $totalSolicitudesSrv === 1 ? '' : 'es' ?>
-                      </div>
-                    </td>
-                    <td>
-                      <form action="<?= htmlspecialchars(urlServicios()) ?>" method="POST" class="m-0">
-                        <input type="hidden" name="accion" value="cambiar_disponibilidad" />
-                        <input type="hidden" name="id_servicio" value="<?= $idServicio ?>" />
-                        <input type="hidden" name="estado" value="<?= $activo ? 'Inactivo' : 'Activo' ?>" />
-                        <div class="form-check form-switch availability-switch m-0">
-                          <input
-                            class="form-check-input js-interruptor"
-                            type="checkbox"
-                            role="switch"
-                            id="disponible-<?= $idServicio ?>"
-                            <?= $activo ? 'checked' : '' ?>
-                          />
-                          <label class="form-check-label <?= $activo ? '' : 'is-off' ?>" for="disponible-<?= $idServicio ?>">
-                            <?= $activo ? 'Activo' : 'Inactivo' ?>
-                          </label>
-                        </div>
-                        <noscript><button type="submit" class="btn btn-link btn-sm p-0">Cambiar</button></noscript>
-                      </form>
-                    </td>
-                    <td>
-                      <div class="d-flex gap-2">
-                        <button
-                          type="button"
-                          class="btn btn-table"
-                          data-bs-toggle="modal"
-                          data-bs-target="#modalServicioAdmin"
-                          data-modo="editar"
-                          data-servicio="<?= htmlspecialchars(json_encode($datosServicio, JSON_UNESCAPED_UNICODE)) ?>"
-                        >
-                          Editar
-                        </button>
-                        <button
-                          type="button"
-                          class="btn btn-table btn-table-danger"
-                          data-bs-toggle="modal"
-                          data-bs-target="#modalEliminarServicio"
-                          data-id="<?= $idServicio ?>"
-                          data-nombre="<?= htmlspecialchars($srv['nombre']) ?>"
-                          data-solicitudes="<?= $totalSolicitudesSrv ?>"
-                          data-estado="<?= htmlspecialchars($srv['estado']) ?>"
-                        >
-                          Eliminar
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                <?php endforeach; ?>
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <p class="pagination-summary mt-3 mb-0">
-          <?= $totalServicios ?> servicio<?= $totalServicios === 1 ? '' : 's' ?>
-          &middot; <?= $totalActivos ?> activo<?= $totalActivos === 1 ? '' : 's' ?>
-          &middot; <?= $totalInactivos ?> inactivo<?= $totalInactivos === 1 ? '' : 's' ?>
-        </p>
-      </div>
-    </section>
-    <?php endif; ?>
-  <?php else: ?>
     <!-- ================= ENCABEZADO, BUSCADOR Y FILTROS ================= -->
     <section class="pt-4 pb-3 bg-white" aria-labelledby="titulo-servicios">
       <div class="container">
-        <?php if ($mensajeExito !== ''): ?>
-          <div class="alert alert-success alert-dismissible fade show" role="alert">
-            <i class="bi bi-check-circle me-1"></i> <?= htmlspecialchars($mensajeExito) ?>
-            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Cerrar"></button>
-          </div>
-        <?php endif; ?>
-
         <?php if ($mensajeError !== ''): ?>
           <div class="alert alert-danger alert-dismissible fade show" role="alert">
             <i class="bi bi-exclamation-circle me-1"></i> <?= htmlspecialchars($mensajeError) ?>
@@ -1364,9 +515,10 @@ if (!$esAdmin) {
           <?php endif; ?>
         </div>
 
-        <p class="pagination-summary mt-3 mb-0">
-          Mostrando <?= count($servicios) ?> servicio(s) disponible(s)
-        </p>
+        <!-- Resumen de conteo y paginación -->
+        <?php if ($paginacion['total'] > 0): ?>
+          <?php mostrarPaginacionCatalogo($paginacion, 'servicios', fn($pagina) => urlServicios(['pagina' => $pagina])); ?>
+        <?php endif; ?>
       </div>
     </section>
 
@@ -1424,7 +576,6 @@ if (!$esAdmin) {
         </div>
       </div>
     </section>
-  <?php endif; ?>
   </main>
 
   <!-- ================= FOOTER INSTITUCIONAL (MISIÓN Y VISIÓN DESDE BD) ================= -->
@@ -1476,7 +627,7 @@ if (!$esAdmin) {
             <a href="mailto:<?= htmlspecialchars($empresa['correo_contacto'] ?? 'contacto@techsolutions.com') ?>" class="footer-action-link">
               Enviar una consulta <i class="bi bi-arrow-right ms-1"></i>
             </a>
-            <a href="<?= $esAdmin ? 'inventario.php#titulo-reglas-prestamo' : '#como-funciona' ?>" class="footer-action-link">
+            <a href="#como-funciona" class="footer-action-link">
               Centro de ayuda <i class="bi bi-arrow-right ms-1"></i>
             </a>
           </div>
@@ -1494,7 +645,6 @@ if (!$esAdmin) {
     </div>
   </footer>
 
-  <?php if (!$esAdmin): ?>
   <!-- ================= MODAL 1: REQUIERE INICIAR SESIÓN (VISITANTE) ================= -->
   <div class="modal fade" id="modalRequiereSesion" tabindex="-1" aria-labelledby="modalRequiereSesionLabel" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered">
@@ -1532,10 +682,9 @@ if (!$esAdmin) {
     </div>
   </div>
 
-  <?php endif; ?>
 
   <!-- ================= MODAL 2: SOLICITAR SERVICIO (CLIENTE LOGUEADO) ================= -->
-  <?php if ($usuario && !$esAdmin): ?>
+  <?php if ($usuario): ?>
   <div class="modal fade modal-servicio" id="modalSolicitarServicio" tabindex="-1" aria-labelledby="modalSolicitarServicioLabel" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
       <form
@@ -1696,278 +845,10 @@ if (!$esAdmin) {
   </div>
   <?php endif; ?>
 
-  <?php if ($esAdmin): ?>
-  <?php if ($vistaAdmin === 'solicitudes'): ?>
-  <!-- ================= ADMINISTRADOR: PANEL LATERAL "DETALLE DE SOLICITUD" ================= -->
-  <div class="offcanvas offcanvas-end panel-solicitud" tabindex="-1" id="panelSolicitud" aria-labelledby="panelSolicitudTitulo">
-    <form
-      action="<?= htmlspecialchars(urlServicios()) ?>"
-      method="POST"
-      class="d-flex flex-column h-100"
-      id="formDetalleSolicitud"
-      novalidate
-    >
-      <input type="hidden" name="accion" value="actualizar_solicitud" />
-      <input type="hidden" name="id_orden" id="detalleIdOrden" value="" />
-
-      <div class="panel-header">
-        <div class="d-flex justify-content-between align-items-start gap-3">
-          <h2 class="panel-title" id="panelSolicitudTitulo">Detalle de solicitud</h2>
-          <button type="button" class="btn panel-close" data-bs-dismiss="offcanvas" aria-label="Cerrar detalle">
-            <i class="bi bi-x-lg"></i>
-          </button>
-        </div>
-        <div class="d-flex justify-content-between align-items-center gap-2 mt-2">
-          <span class="panel-subtitle" id="detalleFolioFecha"></span>
-          <span class="status-pill status-pill-sm" id="detalleEstadoActual"></span>
-        </div>
-      </div>
-
-      <div class="panel-body flex-grow-1">
-        <h3 class="panel-section-title">Datos del solicitante</h3>
-        <p class="panel-name mb-1" id="detalleCliente"></p>
-        <p class="panel-muted mb-3" id="detalleCorreo"></p>
-
-        <dl class="panel-data mb-3">
-          <dt>Teléfono</dt>
-          <dd id="detalleTelefono"></dd>
-          <dt>Equipo</dt>
-          <dd id="detalleEquipo"></dd>
-          <dt>Prioridad</dt>
-          <dd id="detallePrioridad"></dd>
-          <dt>Archivo</dt>
-          <dd id="detalleArchivo"></dd>
-        </dl>
-
-        <p class="panel-label mb-1">Servicio solicitado</p>
-        <p class="panel-service mb-3" id="detalleServicio"></p>
-
-        <p class="panel-label mb-2">Descripción del problema</p>
-        <div class="panel-problem mb-4" id="detalleFalla"></div>
-
-        <div class="row g-3 mb-3">
-          <div class="col-sm-6">
-            <label for="detalleTecnico" class="form-label service-label">Técnico asignado</label>
-            <select id="detalleTecnico" name="id_tecnico" class="form-select service-input">
-              <option value="">Sin asignar</option>
-              <?php foreach ($tecnicos as $tecnico): ?>
-                <option value="<?= (int)$tecnico['id_usuario'] ?>">
-                  <?= htmlspecialchars(trim($tecnico['nombres'] . ' ' . $tecnico['apellidos'])) ?>
-                </option>
-              <?php endforeach; ?>
-            </select>
-            <?php if (count($tecnicos) === 0): ?>
-              <div class="form-text service-help">No hay usuarios activos con rol Técnico.</div>
-            <?php endif; ?>
-          </div>
-          <div class="col-sm-6">
-            <label for="detalleEstado" class="form-label service-label">Estado</label>
-            <select id="detalleEstado" name="estado" class="form-select service-input" required>
-              <?php foreach (ESTADOS_ORDEN as $estado): ?>
-                <option value="<?= htmlspecialchars($estado) ?>"><?= htmlspecialchars($estado) ?></option>
-              <?php endforeach; ?>
-            </select>
-          </div>
-        </div>
-
-        <label for="detalleComentario" class="form-label service-label">Comentario interno</label>
-        <textarea
-          id="detalleComentario"
-          name="comentario_interno"
-          class="form-control service-input"
-          rows="4"
-          maxlength="1000"
-          placeholder="Agrega una nota para el equipo técnico…"
-          aria-describedby="detalleComentarioAyuda"
-        ></textarea>
-        <div class="invalid-feedback" id="error-comentario">El comentario interno no puede superar los 1000 caracteres.</div>
-        <div class="d-flex justify-content-between gap-2 mt-1">
-          <span class="service-help" id="detalleComentarioAyuda">Solo el equipo administrador puede ver este comentario.</span>
-          <span class="form-counter m-0" id="contadorComentario">0 / 1000</span>
-        </div>
-      </div>
-
-      <div class="panel-footer">
-        <button type="button" class="btn btn-card-alt modal-btn-cancel" data-bs-dismiss="offcanvas">Cerrar</button>
-        <button type="submit" class="btn btn-card-loan modal-btn-submit" id="botonGuardarDetalle" disabled>Guardar cambios</button>
-      </div>
-    </form>
-  </div>
-  <?php endif; ?>
-
-  <!-- ================= ADMINISTRADOR: MODAL "NUEVO / EDITAR SERVICIO" ================= -->
-  <div class="modal fade modal-servicio" id="modalServicioAdmin" tabindex="-1" aria-labelledby="modalServicioAdminLabel" aria-hidden="true">
-    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
-      <form
-        id="formServicioAdmin"
-        action="<?= htmlspecialchars(urlServicios(['vista' => 'catalogo'])) ?>"
-        method="POST"
-        class="modal-content service-modal border-0 shadow"
-        novalidate
-      >
-        <input type="hidden" name="accion" value="guardar_servicio" />
-        <input type="hidden" name="id_servicio" id="servicioId" value="<?= (int)$valoresServicio['id_servicio'] ?>" />
-
-        <div class="modal-header service-modal-header">
-          <div>
-            <h5 class="modal-title service-modal-title" id="modalServicioAdminLabel">
-              <?= $valoresServicio['id_servicio'] > 0 ? 'Editar servicio' : 'Nuevo servicio' ?>
-            </h5>
-            <p class="service-modal-subtitle mb-0" id="modalServicioAdminSubtitulo">
-              <?= $valoresServicio['id_servicio'] > 0 ? 'Actualiza la información que ven los clientes.' : 'Agrega un servicio al catálogo para que los clientes puedan solicitarlo.' ?>
-            </p>
-          </div>
-          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
-        </div>
-
-        <div class="modal-body service-modal-body">
-          <div class="mb-3">
-            <label for="servicioNombre" class="form-label service-label">Nombre del servicio</label>
-            <input
-              type="text"
-              id="servicioNombre"
-              name="nombre"
-              class="form-control service-input<?= claseCampo($erroresServicio, 'nombre') ?>"
-              minlength="3"
-              maxlength="100"
-              value="<?= htmlspecialchars($valoresServicio['nombre']) ?>"
-              placeholder="Ej. Mantenimiento preventivo"
-              autocomplete="off"
-              required
-            />
-            <div class="invalid-feedback" id="error-servicio-nombre">
-              <?= htmlspecialchars($erroresServicio['nombre'] ?? 'Escribe el nombre del servicio.') ?>
-            </div>
-          </div>
-
-          <div class="row g-3 mb-3">
-            <div class="col-sm-7">
-              <label for="servicioCategoria" class="form-label service-label">Categoría</label>
-              <select
-                id="servicioCategoria"
-                name="id_categoria"
-                class="form-select service-input<?= claseCampo($erroresServicio, 'id_categoria') ?>"
-                required
-              >
-                <option value="">Selecciona una categoría</option>
-                <?php foreach ($categoriasServicio as $cat): ?>
-                  <option value="<?= (int)$cat['id_categoria'] ?>" <?= $valoresServicio['id_categoria'] === (string)$cat['id_categoria'] ? 'selected' : '' ?>>
-                    <?= htmlspecialchars($cat['nombre']) ?>
-                  </option>
-                <?php endforeach; ?>
-              </select>
-              <div class="invalid-feedback" id="error-servicio-id_categoria">
-                <?= htmlspecialchars($erroresServicio['id_categoria'] ?? 'Selecciona la categoría del servicio.') ?>
-              </div>
-            </div>
-            <div class="col-sm-5">
-              <label for="servicioPrecio" class="form-label service-label">Precio estimado (MXN)</label>
-              <div class="input-group has-validation">
-                <span class="input-group-text service-input-addon">$</span>
-                <input
-                  type="number"
-                  id="servicioPrecio"
-                  name="precio_estimado"
-                  class="form-control service-input<?= claseCampo($erroresServicio, 'precio_estimado') ?>"
-                  min="0"
-                  max="99999999.99"
-                  step="0.01"
-                  inputmode="decimal"
-                  value="<?= htmlspecialchars($valoresServicio['precio_estimado']) ?>"
-                  placeholder="0.00"
-                  required
-                />
-                <div class="invalid-feedback" id="error-servicio-precio_estimado">
-                  <?= htmlspecialchars($erroresServicio['precio_estimado'] ?? 'Escribe el precio estimado.') ?>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div class="mb-3">
-            <label for="servicioDescripcion" class="form-label service-label">Descripción <span class="fw-normal text-muted">(opcional)</span></label>
-            <textarea
-              id="servicioDescripcion"
-              name="descripcion"
-              class="form-control service-input<?= claseCampo($erroresServicio, 'descripcion') ?>"
-              rows="3"
-              maxlength="500"
-              placeholder="Ej. Limpieza interna y cambio de pasta térmica."
-            ><?= htmlspecialchars($valoresServicio['descripcion']) ?></textarea>
-            <div class="invalid-feedback" id="error-servicio-descripcion">
-              <?= htmlspecialchars($erroresServicio['descripcion'] ?? 'La descripción no puede superar los 500 caracteres.') ?>
-            </div>
-            <div class="form-counter" id="contadorDescripcion">0 / 500</div>
-          </div>
-
-          <div class="form-check form-switch availability-switch">
-            <input
-              class="form-check-input"
-              type="checkbox"
-              role="switch"
-              id="servicioActivo"
-              name="estado"
-              value="Activo"
-              <?= $valoresServicio['estado'] === 'Activo' ? 'checked' : '' ?>
-            />
-            <label class="form-check-label" for="servicioActivo">Disponible en el catálogo para los clientes</label>
-          </div>
-        </div>
-
-        <div class="modal-footer service-modal-footer">
-          <button type="button" class="btn btn-card-alt modal-btn-cancel" data-bs-dismiss="modal">Cancelar</button>
-          <button type="submit" class="btn btn-card-loan modal-btn-submit" id="botonGuardarServicio">
-            <?= $valoresServicio['id_servicio'] > 0 ? 'Guardar cambios' : 'Agregar servicio' ?>
-          </button>
-        </div>
-      </form>
-    </div>
-  </div>
-
-  <!-- ================= ADMINISTRADOR: MODAL "ELIMINAR SERVICIO" ================= -->
-  <div class="modal fade" id="modalEliminarServicio" tabindex="-1" aria-labelledby="modalEliminarServicioLabel" aria-hidden="true">
-    <div class="modal-dialog modal-dialog-centered">
-      <div class="modal-content border-0 shadow" style="border-radius: 16px;">
-        <div class="modal-header border-bottom-0 pb-0 pt-4 px-4">
-          <div class="d-flex align-items-center gap-3">
-            <div class="card-icon-box icon-box-danger">
-              <i class="bi bi-trash3"></i>
-            </div>
-            <h5 class="modal-title fw-bold" id="modalEliminarServicioLabel" style="color: #153352;">Eliminar servicio</h5>
-          </div>
-          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
-        </div>
-
-        <div class="modal-body px-4 py-3">
-          <p class="mb-0" style="color: #3d5d80; font-size: 0.94rem;" id="eliminarMensaje"></p>
-        </div>
-
-        <div class="modal-footer border-top-0 px-4 pb-4 pt-2 d-flex flex-column flex-sm-row gap-2">
-          <button type="button" class="btn btn-card-alt flex-fill" data-bs-dismiss="modal">Cancelar</button>
-
-          <form action="<?= htmlspecialchars(urlServicios(['vista' => 'catalogo'])) ?>" method="POST" class="flex-fill m-0" id="formEliminarServicio">
-            <input type="hidden" name="accion" value="eliminar_servicio" />
-            <input type="hidden" name="id_servicio" id="eliminarId" value="" />
-            <button type="submit" class="btn btn-danger-soft w-100">Eliminar servicio</button>
-          </form>
-
-          <form action="<?= htmlspecialchars(urlServicios(['vista' => 'catalogo'])) ?>" method="POST" class="flex-fill m-0 d-none" id="formDesactivarServicio">
-            <input type="hidden" name="accion" value="cambiar_disponibilidad" />
-            <input type="hidden" name="id_servicio" id="desactivarId" value="" />
-            <input type="hidden" name="estado" value="Inactivo" />
-            <button type="submit" class="btn btn-card-loan w-100">Desactivar servicio</button>
-          </form>
-        </div>
-      </div>
-    </div>
-  </div>
-  <?php endif; ?>
-
   <!-- Bootstrap 5 JS -->
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
 
   <script>
-  <?php if (!$esAdmin): ?>
     // Modal para visitantes
     const modalSesion = document.getElementById('modalRequiereSesion');
     if (modalSesion) {
@@ -2161,310 +1042,6 @@ if (!$esAdmin) {
       bootstrap.Modal.getOrCreateInstance(modalServicio).show();
       <?php endif; ?>
     }
-  <?php else: ?>
-    // ================= ADMINISTRADOR =================
-
-    // Filtros: se aplican al cambiar la opción y no envían campos vacíos (URL más limpia)
-    function quitarCamposVacios(form) {
-      form.querySelectorAll('input[name], select[name]').forEach(campo => {
-        if (campo.value === '') campo.disabled = true;
-      });
-    }
-    document.querySelectorAll('form[role="search"]').forEach(form => {
-      form.addEventListener('submit', () => quitarCamposVacios(form));
-    });
-    document.querySelectorAll('.js-autoenviar').forEach(selector => {
-      selector.addEventListener('change', () => {
-        quitarCamposVacios(selector.form);
-        selector.form.submit();
-      });
-    });
-
-    // Interruptor de disponibilidad del catálogo
-    document.querySelectorAll('.js-interruptor').forEach(interruptor => {
-      interruptor.addEventListener('change', () => {
-        interruptor.disabled = true;
-        interruptor.form.submit();
-      });
-    });
-
-    // Contador de caracteres reutilizable
-    function conectarContador(campo, contador, maximo) {
-      if (!campo || !contador) return () => {};
-      const actualizar = () => { contador.textContent = `${campo.value.length} / ${maximo}`; };
-      campo.addEventListener('input', actualizar);
-      actualizar();
-      return actualizar;
-    }
-
-    // ---------- Panel "Detalle de solicitud" ----------
-    const panelSolicitud = document.getElementById('panelSolicitud');
-    if (panelSolicitud) {
-      const DETALLE_SOLICITUDES = <?= json_encode($detalleSolicitudes, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE) ?>;
-      const formDetalle = document.getElementById('formDetalleSolicitud');
-      const campoTecnico = document.getElementById('detalleTecnico');
-      const campoEstado = document.getElementById('detalleEstado');
-      const campoComentario = document.getElementById('detalleComentario');
-      const botonGuardar = document.getElementById('botonGuardarDetalle');
-      const actualizarContadorComentario = conectarContador(campoComentario, document.getElementById('contadorComentario'), 1000);
-      let valoresIniciales = null;
-      let enfoquePendiente = 'ver';
-
-      const texto = (id, valor) => { document.getElementById(id).textContent = valor; };
-
-      function hayCambios() {
-        return valoresIniciales !== null && (
-          campoTecnico.value !== valoresIniciales.tecnico ||
-          campoEstado.value !== valoresIniciales.estado ||
-          campoComentario.value.trim() !== valoresIniciales.comentario.trim()
-        );
-      }
-
-      function validarComentario() {
-        const valido = campoComentario.value.trim().length <= 1000;
-        campoComentario.classList.toggle('is-invalid', !valido);
-        return valido;
-      }
-
-      function actualizarBotonGuardar() {
-        botonGuardar.disabled = !hayCambios();
-      }
-
-      function llenarPanel(idOrden) {
-        const sol = DETALLE_SOLICITUDES[idOrden];
-        if (!sol) return false;
-
-        document.getElementById('detalleIdOrden').value = idOrden;
-        texto('detalleFolioFecha', `${sol.folio} · ${sol.fecha}`);
-        const pill = document.getElementById('detalleEstadoActual');
-        pill.textContent = sol.estado;
-        pill.className = `status-pill status-pill-sm ${sol.claseEstado}`;
-        texto('detalleCliente', sol.cliente);
-        texto('detalleCorreo', sol.correo);
-        texto('detalleTelefono', sol.telefono || 'Sin teléfono');
-        texto('detalleEquipo', sol.equipo);
-        texto('detallePrioridad', sol.prioridad);
-        texto('detalleServicio', sol.servicio);
-        texto('detalleFalla', sol.falla);
-
-        const celdaArchivo = document.getElementById('detalleArchivo');
-        celdaArchivo.textContent = '';
-        if (sol.archivo) {
-          const enlace = document.createElement('a');
-          enlace.href = sol.archivo;
-          enlace.target = '_blank';
-          enlace.rel = 'noopener';
-          enlace.innerHTML = '<i class="bi bi-paperclip"></i> Ver archivo adjunto';
-          celdaArchivo.appendChild(enlace);
-        } else {
-          celdaArchivo.textContent = 'Sin archivo';
-        }
-
-        campoTecnico.value = sol.idTecnico;
-        if (campoTecnico.value !== sol.idTecnico) campoTecnico.value = ''; // técnico ya inactivo
-        campoEstado.value = sol.estado;
-        campoComentario.value = sol.comentario;
-        campoComentario.classList.remove('is-invalid');
-        actualizarContadorComentario();
-
-        valoresIniciales = { tecnico: campoTecnico.value, estado: campoEstado.value, comentario: sol.comentario };
-        actualizarBotonGuardar();
-
-        document.querySelectorAll('tr[data-fila-id]').forEach(fila => {
-          fila.classList.toggle('is-selected', fila.dataset.filaId === String(idOrden));
-        });
-        return true;
-      }
-
-      panelSolicitud.addEventListener('show.bs.offcanvas', event => {
-        const trigger = event.relatedTarget;
-        if (trigger && trigger.dataset.id) {
-          llenarPanel(trigger.dataset.id);
-          enfoquePendiente = trigger.dataset.enfoque || 'ver';
-        }
-      });
-      panelSolicitud.addEventListener('shown.bs.offcanvas', () => {
-        if (enfoquePendiente === 'tecnico') campoTecnico.focus();
-        if (enfoquePendiente === 'estado') campoEstado.focus();
-      });
-      panelSolicitud.addEventListener('hidden.bs.offcanvas', () => {
-        document.querySelectorAll('tr.is-selected').forEach(fila => fila.classList.remove('is-selected'));
-      });
-
-      [campoTecnico, campoEstado].forEach(campo => campo.addEventListener('change', actualizarBotonGuardar));
-      campoComentario.addEventListener('input', () => {
-        validarComentario();
-        actualizarBotonGuardar();
-      });
-
-      formDetalle.addEventListener('submit', event => {
-        if (!validarComentario() || !hayCambios()) {
-          event.preventDefault();
-          campoComentario.focus();
-          return;
-        }
-        botonGuardar.disabled = true;
-        botonGuardar.textContent = 'Guardando…';
-      });
-
-      // Reabrir el panel si el servidor rechazó los cambios
-      const detalleConError = <?= (int)$abrirDetalleId ?>;
-      if (detalleConError && llenarPanel(detalleConError)) {
-        bootstrap.Offcanvas.getOrCreateInstance(panelSolicitud).show();
-      }
-    }
-
-    // ---------- Modal "Nuevo / Editar servicio" ----------
-    const modalServicioAdmin = document.getElementById('modalServicioAdmin');
-    const formServicioAdmin = document.getElementById('formServicioAdmin');
-    if (modalServicioAdmin && formServicioAdmin) {
-      const campoId = document.getElementById('servicioId');
-      const campoNombre = document.getElementById('servicioNombre');
-      const campoCategoria = document.getElementById('servicioCategoria');
-      const campoPrecio = document.getElementById('servicioPrecio');
-      const campoDescripcion = document.getElementById('servicioDescripcion');
-      const campoActivo = document.getElementById('servicioActivo');
-      const botonGuardarServicio = document.getElementById('botonGuardarServicio');
-      const actualizarContadorDescripcion = conectarContador(campoDescripcion, document.getElementById('contadorDescripcion'), 500);
-
-      const reglasServicio = {
-        nombre: campo => {
-          const largo = campo.value.trim().length;
-          if (largo === 0) return 'Escribe el nombre del servicio.';
-          if (largo < 3) return 'El nombre debe tener al menos 3 caracteres.';
-          if (largo > 100) return 'El nombre no puede superar los 100 caracteres.';
-          return '';
-        },
-        id_categoria: campo => campo.value === '' ? 'Selecciona la categoría del servicio.' : '',
-        precio_estimado: campo => {
-          const valor = campo.value.trim();
-          if (valor === '' && campo.validity.badInput) return 'Escribe solo números (ej. 450 o 450.50).';
-          if (valor === '') return 'Escribe el precio estimado.';
-          if (!/^\d{1,8}(\.\d{1,2})?$/.test(valor)) return 'Escribe un precio válido con máximo 2 decimales (ej. 450.50).';
-          return '';
-        },
-        descripcion: campo => campo.value.trim().length > 500 ? 'La descripción no puede superar los 500 caracteres.' : ''
-      };
-      const camposServicio = [campoNombre, campoCategoria, campoPrecio, campoDescripcion];
-
-      function validarServicio(campo) {
-        const mensaje = reglasServicio[campo.name](campo);
-        campo.setCustomValidity(mensaje);
-        const feedback = document.getElementById('error-servicio-' + campo.name);
-        if (feedback && mensaje) feedback.textContent = mensaje;
-        campo.classList.toggle('is-invalid', mensaje !== '');
-        campo.classList.toggle('is-valid', mensaje === '' && campo.value.trim() !== '');
-        return mensaje === '';
-      }
-
-      camposServicio.forEach(campo => {
-        const evento = campo.tagName === 'SELECT' ? 'change' : 'input';
-        campo.addEventListener(evento, () => {
-          if (campo.dataset.tocado === '1' || campo.classList.contains('is-invalid')) validarServicio(campo);
-        });
-        campo.addEventListener('blur', () => {
-          campo.dataset.tocado = '1';
-          validarServicio(campo);
-        });
-      });
-
-      function limpiarValidacion() {
-        camposServicio.forEach(campo => {
-          campo.classList.remove('is-invalid', 'is-valid');
-          campo.setCustomValidity('');
-          delete campo.dataset.tocado;
-        });
-      }
-
-      // Llenar el formulario según el botón que lo abrió (Nuevo servicio o Editar)
-      modalServicioAdmin.addEventListener('show.bs.modal', event => {
-        const trigger = event.relatedTarget;
-        if (!trigger) return; // abierto por el servidor con errores: conservar valores
-        limpiarValidacion();
-
-        const titulo = document.getElementById('modalServicioAdminLabel');
-        const subtitulo = document.getElementById('modalServicioAdminSubtitulo');
-
-        if (trigger.dataset.modo === 'editar') {
-          const datos = JSON.parse(trigger.dataset.servicio);
-          campoId.value = datos.id_servicio;
-          campoNombre.value = datos.nombre;
-          campoCategoria.value = datos.id_categoria;
-          campoPrecio.value = datos.precio_estimado;
-          campoDescripcion.value = datos.descripcion;
-          campoActivo.checked = datos.estado === 'Activo';
-          titulo.textContent = 'Editar servicio';
-          subtitulo.textContent = 'Actualiza la información que ven los clientes.';
-          botonGuardarServicio.textContent = 'Guardar cambios';
-        } else {
-          formServicioAdmin.reset();
-          campoId.value = '0';
-          campoNombre.value = '';
-          campoCategoria.value = '';
-          campoPrecio.value = '';
-          campoDescripcion.value = '';
-          campoActivo.checked = true;
-          titulo.textContent = 'Nuevo servicio';
-          subtitulo.textContent = 'Agrega un servicio al catálogo para que los clientes puedan solicitarlo.';
-          botonGuardarServicio.textContent = 'Agregar servicio';
-        }
-        actualizarContadorDescripcion();
-      });
-      modalServicioAdmin.addEventListener('shown.bs.modal', () => campoNombre.focus());
-
-      // Mantener el foco en el campo al hacer clic en "Guardar" (evita que el botón se mueva y el clic se pierda)
-      botonGuardarServicio.addEventListener('mousedown', event => event.preventDefault());
-
-      formServicioAdmin.addEventListener('submit', event => {
-        let primerInvalido = null;
-        camposServicio.forEach(campo => {
-          campo.dataset.tocado = '1';
-          if (!validarServicio(campo) && !primerInvalido) primerInvalido = campo;
-        });
-        if (primerInvalido) {
-          event.preventDefault();
-          primerInvalido.focus();
-          return;
-        }
-        botonGuardarServicio.disabled = true;
-        botonGuardarServicio.textContent = 'Guardando…';
-      });
-
-      <?php if ($abrirModalServicio): ?>
-      bootstrap.Modal.getOrCreateInstance(modalServicioAdmin).show();
-      <?php endif; ?>
-    }
-
-    // ---------- Modal "Eliminar servicio" ----------
-    const modalEliminar = document.getElementById('modalEliminarServicio');
-    if (modalEliminar) {
-      modalEliminar.addEventListener('show.bs.modal', event => {
-        const trigger = event.relatedTarget;
-        if (!trigger) return;
-        const nombre = trigger.dataset.nombre;
-        const solicitudes = parseInt(trigger.dataset.solicitudes, 10) || 0;
-        const activo = trigger.dataset.estado === 'Activo';
-        const mensaje = document.getElementById('eliminarMensaje');
-        const formEliminar = document.getElementById('formEliminarServicio');
-        const formDesactivar = document.getElementById('formDesactivarServicio');
-
-        document.getElementById('eliminarId').value = trigger.dataset.id;
-        document.getElementById('desactivarId').value = trigger.dataset.id;
-
-        if (solicitudes > 0) {
-          // La BD no permite borrar un servicio que ya tiene solicitudes
-          mensaje.textContent = `«${nombre}» tiene ${solicitudes} solicitud${solicitudes === 1 ? '' : 'es'} registrada${solicitudes === 1 ? '' : 's'}, por eso no se puede eliminar. ` +
-            (activo ? 'Puedes desactivarlo para que ya no aparezca en el catálogo de los clientes.' : 'Ya está desactivado, así que los clientes no lo ven en el catálogo.');
-          formEliminar.classList.add('d-none');
-          formDesactivar.classList.toggle('d-none', !activo);
-        } else {
-          mensaje.textContent = `¿Seguro que quieres eliminar «${nombre}»? Esta acción no se puede deshacer.`;
-          formEliminar.classList.remove('d-none');
-          formDesactivar.classList.add('d-none');
-        }
-      });
-    }
-  <?php endif; ?>
   </script>
 </body>
 </html>

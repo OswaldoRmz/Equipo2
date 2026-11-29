@@ -1,14 +1,18 @@
 <?php
+// =====================================================================
+// MIS SOLICITUDES
+// Seguimiento de las solicitudes de servicio y de préstamo del usuario, y sus préstamos activos.
+// =====================================================================
 require_once 'config/conexion.php';
 
+// Usuario en sesión y datos de la empresa (pie de página)
 $usuario = usuarioActual();
 $empresa = obtenerDatosEmpresa($pdo);
 
+// Rol del usuario: el administrador ve además «Panel de administración» en el menú de su nombre
 if (!defined('ROL_ADMINISTRADOR')) {
     define('ROL_ADMINISTRADOR', 1);
 }
-// Rol real de la cuenta: el administrador conserva sus permisos y, además del menú normal,
-// ve el acceso a su panel (admin/dashboard.php) en el menú de su nombre.
 $esAdministrador = $usuario !== null && (int)$usuario['id_rol'] === ROL_ADMINISTRADOR;
 
 // Página privada: solo usuarios con sesión iniciada
@@ -41,11 +45,11 @@ function claseEstadoServicio(string $estado): string {
     };
 }
 
-// Mensaje después de registrar una solicitud de servicio (viene de servicios.php)
+// Aviso después de registrar una solicitud de servicio (viene de servicios.php)
 $mensajeExito = $_SESSION['flash_mis_solicitudes'] ?? '';
 unset($_SESSION['flash_mis_solicitudes']);
 
-// Solicitudes de servicio del usuario (antes se mostraban en servicios.php)
+// Solicitudes de servicio del usuario
 $stmtServicios = $pdo->prepare("
     SELECT
         o.id_orden,
@@ -64,7 +68,7 @@ $stmtServicios = $pdo->prepare("
 $stmtServicios->execute([':id_cliente' => $usuario['id_usuario']]);
 $solicitudesServicio = $stmtServicios->fetchAll();
 
-// Todas las solicitudes de préstamo del usuario (una sola consulta para ambas pestañas)
+// Solicitudes de préstamo del usuario (una sola consulta para ambas pestañas)
 $stmtSolicitudes = $pdo->prepare("
     SELECT
         p.id_prestamo,
@@ -88,16 +92,16 @@ $stmtSolicitudes = $pdo->prepare("
 $stmtSolicitudes->execute([':id_cliente' => $usuario['id_usuario']]);
 $solicitudes = $stmtSolicitudes->fetchAll();
 
-// Mis préstamos: equipos que el usuario tiene actualmente en su poder
+// Mis préstamos: equipos que el usuario tiene en su poder
 $prestamosActivos = array_values(array_filter($solicitudes, fn($sol) => $sol['estado'] === 'Prestado'));
 usort($prestamosActivos, fn($a, $b) => strtotime($a['fecha_limite']) <=> strtotime($b['fecha_limite']));
 
-// Solicitudes que todavía no se revisan: préstamos "Pendiente" y servicios "Recibido"
+// Contadores: solicitudes sin revisar (préstamos "Pendiente" y servicios "Recibido") y total
 $totalPendientes = count(array_filter($solicitudes, fn($sol) => $sol['estado'] === 'Pendiente'))
     + count(array_filter($solicitudesServicio, fn($sol) => $sol['estado'] === 'Recibido'));
 $totalSolicitudes = count($solicitudes) + count($solicitudesServicio);
 
-// Pestaña inicial: mis_solicitudes.php (solicitudes) o mis_solicitudes.php?seccion=prestamos
+// Pestaña inicial: Mis solicitudes o Mis préstamos (?seccion=prestamos)
 $seccionActiva = (($_GET['seccion'] ?? '') === 'prestamos') ? 'prestamos' : 'solicitudes';
 ?>
 <!DOCTYPE html>
@@ -484,7 +488,7 @@ $seccionActiva = (($_GET['seccion'] ?? '') === 'prestamos') ? 'prestamos' : 'sol
             <a href="mailto:<?= htmlspecialchars($empresa['correo_contacto'] ?? 'contacto@techsolutions.com') ?>" class="footer-action-link">
               Enviar una consulta <i class="bi bi-arrow-right ms-1"></i>
             </a>
-            <a href="inventario.php#titulo-reglas-prestamo" class="footer-action-link">
+            <a href="acerca_de.php#preguntas-frecuentes" class="footer-action-link">
               Centro de ayuda <i class="bi bi-arrow-right ms-1"></i>
             </a>
           </div>
