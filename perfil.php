@@ -1,8 +1,11 @@
 <?php
+// =====================================================================
+// PERFIL
+// Datos de la cuenta, cambio de contraseña, resumen y actividad reciente del usuario.
+// =====================================================================
 require_once 'config/conexion.php';
 
-// Utilidades de la barra de administrador (las mismas de servicios.php e inventario.php).
-// defined() y function_exists() evitan un error si algún día se mueven a config/conexion.php.
+// Rol con acceso al panel y funciones de formato (iniciales del avatar y fecha de la actividad)
 if (!defined('ROL_ADMINISTRADOR')) {
     define('ROL_ADMINISTRADOR', 1);
 }
@@ -26,6 +29,7 @@ function fechaActividad(string $fecha): string {
     return date('j', $ts) . ' ' . $meses[(int)date('n', $ts) - 1] . ' ' . date('Y', $ts) . ' · ' . date('H:i', $ts);
 }
 
+// Usuario en sesión y datos de la empresa (pie de página)
 $usuario = usuarioActual();
 $empresa = obtenerDatosEmpresa($pdo);
 
@@ -35,15 +39,13 @@ if (!$usuario) {
     exit;
 }
 
-// Rol real de la cuenta: el administrador usa su perfil igual que cualquier usuario y conserva
-// sus permisos; su panel (admin/dashboard.php) se abre desde el menú de su nombre.
+// Rol del usuario (etiqueta de la tarjeta) y pestaña activa (Mis datos o Seguridad)
 $esAdministrador = (int)$usuario['id_rol'] === ROL_ADMINISTRADOR;
 $seccionActiva = (($_GET['seccion'] ?? '') === 'seguridad') ? 'seguridad' : 'datos';
 
 // Mensajes guardados antes de redirigir (evita repetir una acción al recargar)
 $mensajeExito = $_SESSION['flash_perfil'] ?? '';
 unset($_SESSION['flash_perfil']);
-$mensajeError = '';
 
 // Datos completos del usuario desde la BD (la sesión solo guarda nombre, apellidos, correo y rol)
 $stmtUsuario = $pdo->prepare("
@@ -62,6 +64,7 @@ if (!$cuenta) {
     exit;
 }
 
+// Valores de los formularios
 $erroresDatos = [];
 $valoresDatos = [
     'nombres'   => $cuenta['nombres'],
@@ -72,10 +75,11 @@ $valoresDatos = [
 ];
 $erroresContrasena = [];
 
+// Acciones de los formularios
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $accion = $_POST['accion'] ?? '';
 
-    // ---------- Mis datos ----------
+    // Mis datos: validación y actualización
     if ($accion === 'guardar_datos') {
         $valoresDatos = [
             'nombres'   => trim($_POST['nombres'] ?? ''),
@@ -144,7 +148,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $seccionActiva = 'datos';
     }
 
-    // ---------- Seguridad: cambiar contraseña ----------
+    // Seguridad: cambio de contraseña
     if ($accion === 'cambiar_contrasena') {
         $actual    = $_POST['password_actual'] ?? '';
         $nueva     = $_POST['password_nueva'] ?? '';
@@ -180,7 +184,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-// ---------- Resumen y actividad reciente (solo usuarios; el administrador no solicita) ----------
+// Resumen (préstamos y solicitudes) y actividad reciente
 $totalPrestamosActivos = 0;
 $totalSolicitudesEnCurso = 0;
 $totalServiciosCompletados = 0;
