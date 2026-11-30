@@ -4,22 +4,12 @@ require_once 'config/conexion.php';
 // Hora local de México para calcular vencimientos (XAMPP trae Europe/Berlin por defecto). Solo afecta a esta página.
 date_default_timezone_set('America/Mexico_City');
 
-// =====================================================================
-// Utilidades de la vista de administrador (las mismas de servicios.php).
-// Se definen aquí para no modificar config/conexion.php; function_exists()
-// evita un error si algún día se mueven a conexion.php.
-// =====================================================================
-
 // Roles (tabla rol)
 if (!defined('ROL_ADMINISTRADOR')) {
     define('ROL_ADMINISTRADOR', 1);
 }
 
 if (!function_exists('detectarTipoArchivo')) {
-    /**
-     * Identifica el tipo real de un archivo leyendo sus primeros bytes.
-     * Devuelve la extensión con la que se guardará o null si no es PDF, JPG o PNG.
-     */
     function detectarTipoArchivo(string $ruta): ?string {
         $inicio = (string)file_get_contents($ruta, false, null, 0, 8);
         if (str_starts_with($inicio, '%PDF-')) {
@@ -83,12 +73,7 @@ if (!function_exists('paginasVisibles')) {
 $usuario = usuarioActual();
 $empresa = obtenerDatosEmpresa($pdo);
 
-// Rol real de la cuenta: el administrador conserva sus permisos y, además del menú normal,
-// ve el acceso a su panel (admin/dashboard.php) en el menú de su nombre.
 $esAdministrador = $usuario !== null && (int)$usuario['id_rol'] === ROL_ADMINISTRADOR;
-// En el sitio público todos (también el administrador) ven el inventario informativo.
-// El control de equipos y préstamos se hace desde el panel admin/. El código de esa vista
-// sigue abajo sin borrarse: para volver a mostrarla aquí, cambia false por $esAdministrador.
 $esAdmin = false;
 
 // Reglas del control de inventario (administrador)
@@ -105,10 +90,6 @@ function urlFiltro(array $overrides = []): string {
     return 'inventario.php?' . http_build_query($query);
 }
 
-/**
- * Construye una URL de inventario.php conservando los parámetros actuales (vista de administrador).
- * Un valor null, '' o 0 quita ese parámetro. "exportar" nunca se conserva.
- */
 function urlInventario(array $cambios = []): string {
     $query = array_merge($_GET, $cambios);
     unset($query['exportar']);
@@ -116,10 +97,6 @@ function urlInventario(array $cambios = []): string {
     return 'inventario.php' . ($query ? '?' . http_build_query($query) : '');
 }
 
-/**
- * Estado que ve el administrador en un préstamo. "Prestado" se divide en Activo, Por vencer y Vencido
- * según la fecha límite.
- */
 function estadoPrestamo(string $estado, string $fechaLimite, int $ahoraTs): array {
     if ($estado === 'Prestado') {
         $limiteTs = strtotime($fechaLimite);
@@ -138,9 +115,6 @@ function estadoPrestamo(string $estado, string $fechaLimite, int $ahoraTs): arra
     };
 }
 
-/**
- * Estado de un equipo para la tabla: Disponible, Prestado o Dado de baja.
- */
 function estadoEquipo(string $estado, string $visibilidad): array {
     if ($visibilidad !== 'Activo') {
         return ['texto' => 'Dado de baja', 'clase' => 'status-pill-cancelado'];
@@ -160,19 +134,12 @@ function fechaTabla(?string $fecha, bool $conHora = false): string {
     return date($conHora ? 'd/m/Y H:i' : 'd/m/Y', strtotime($fecha));
 }
 
-/**
- * Nombre corto del usuario para las tablas: primer nombre y primer apellido.
- */
 function nombreCorto(string $nombres, string $apellidos): string {
     $nombre   = explode(' ', trim($nombres))[0] ?? '';
     $apellido = explode(' ', trim($apellidos))[0] ?? '';
     return trim($nombre . ' ' . $apellido);
 }
 
-/**
- * Números de inventario consecutivos a partir del primero: EQ-006 ×3 → EQ-006, EQ-007, EQ-008.
- * Devuelve null si se piden varias unidades y el número no termina en dígitos.
- */
 function codigosConsecutivos(string $codigo, int $cantidad): ?array {
     if ($cantidad === 1) {
         return [$codigo];
@@ -187,9 +154,6 @@ function codigosConsecutivos(string $codigo, int $cantidad): ?array {
     return $codigos;
 }
 
-/**
- * Siguiente número de inventario libre a partir del último equipo registrado (ej. EQ-005 → EQ-006).
- */
 function codigoSugerido(PDO $pdo): string {
     $ultimo = $pdo->query("SELECT codigo FROM equipo ORDER BY id_equipo DESC LIMIT 1")->fetchColumn();
     if ($ultimo === false || !preg_match('/^(.*?)(\d{1,15})$/', $ultimo, $partes)) {
@@ -205,11 +169,6 @@ function codigoSugerido(PDO $pdo): string {
     }
     return '';
 }
-
-/**
- * Borra una imagen de equipo del disco si ya ningún equipo la usa
- * (las unidades registradas juntas comparten la misma imagen).
- */
 function borrarImagenSinUso(PDO $pdo, ?string $ruta): void {
     if ($ruta === null || $ruta === '' || !str_starts_with($ruta, CARPETA_IMAGENES)) {
         return;
@@ -222,9 +181,6 @@ function borrarImagenSinUso(PDO $pdo, ?string $ruta): void {
     }
 }
 
-/**
- * Descarga una tabla como CSV (se abre directo en Excel con acentos correctos) y termina la petición.
- */
 function enviarCsv(string $nombreArchivo, array $encabezados, array $filas): never {
     header('Content-Type: text/csv; charset=UTF-8');
     header('Content-Disposition: attachment; filename="' . $nombreArchivo . '"');
@@ -237,10 +193,6 @@ function enviarCsv(string $nombreArchivo, array $encabezados, array $filas): nev
     fclose($salida);
     exit;
 }
-
-/**
- * Condiciones de búsqueda por palabras: cada palabra debe aparecer en alguna de las columnas.
- */
 function condicionesBusqueda(string $texto, array $columnas, array &$where, array &$params): void {
     if ($texto === '') {
         return;
@@ -1736,6 +1688,7 @@ if (!$esAdmin) {
                   <div class="d-flex justify-content-between align-items-center mb-4">
                     <div class="card-icon-box">
                       <i class="bi <?= htmlspecialchars($icono) ?>"></i>
+                      <img src="./images/logo.jpeg" alt="">
                     </div>
                     <span class="category-pill"><?= htmlspecialchars($eq['categoria']) ?></span>
                   </div>

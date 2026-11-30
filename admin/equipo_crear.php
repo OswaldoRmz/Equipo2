@@ -262,15 +262,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
       <div class="panel-card" style="max-width: 780px;">
         <form id="formEquipo" method="POST" action="equipo_crear.php" enctype="multipart/form-data" novalidate>
-
-          <div class="row g-3 mb-3">
-            <div class="col-sm-4">
-              <label for="codigo" class="form-label small fw-semibold">Código de inventario *</label>
-              <input type="text" name="codigo" id="codigo" class="form-control"
-                     placeholder="Ej. EQ-006"
-                     value="<?= htmlspecialchars($_POST['codigo'] ?? '') ?>" />
-              <div id="feedback-codigo" class="invalid-feedback"></div>
-            </div>
+                <div class="row g-3 mb-3">
+                    <div class="col-sm-4">
+                      <label for="codigo" class="form-label small fw-semibold">Código de inventario *</label>
+                      <input type="text" 
+                            name="codigo" 
+                            id="codigo" 
+                            class="form-control"
+                            placeholder="Ej. EQ-006" 
+                            value="<?= htmlspecialchars($_POST['codigo'] ?? '') ?>" 
+                            pattern="[A-Za-z]{2}-[0-9]{1,5}" 
+                            maxlength="8"
+                            title="Formato: 2 letras, un guion y hasta 5 números (Ej. EQ-006)"
+                            required />
+                          <div id="feedback-codigo" class="invalid-feedback">
+                            Ingresa un código válido (2 letras, un guion y de 1 a 5 números).
+                          </div>
+                    </div>
+                  </div>
+         
 
             <div class="col-sm-8">
               <label for="nombre" class="form-label small fw-semibold">Nombre del equipo *</label>

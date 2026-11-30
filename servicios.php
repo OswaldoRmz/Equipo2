@@ -20,18 +20,10 @@ const ESTADOS_RESUELTOS  = ['Reparado', 'Entregado'];
 
 const SOLICITUDES_POR_PAGINA = 10;
 
-// Rol real de la cuenta: el administrador conserva sus permisos y, además del menú normal,
-// ve el acceso a su panel (admin/dashboard.php) en el menú de su nombre.
 $esAdministrador = $usuario !== null && (int)$usuario['id_rol'] === ROL_ADMINISTRADOR;
-// En el sitio público todos (también el administrador) ven el catálogo y «Solicitar servicio».
-// La gestión de solicitudes y del catálogo se hace desde el panel admin/. El código de esa
-// vista sigue abajo sin borrarse: para volver a mostrarla aquí, cambia false por $esAdministrador.
+
 $esAdmin = false;
 
-/**
- * Identifica el tipo real de un archivo leyendo sus primeros bytes.
- * Devuelve la extensión con la que se guardará o null si no es PDF, JPG o PNG.
- */
 function detectarTipoArchivo(string $ruta): ?string {
     $inicio = (string)file_get_contents($ruta, false, null, 0, 8);
     if (str_starts_with($inicio, '%PDF-')) {
@@ -67,10 +59,6 @@ function claseEstadoOrden(string $estado): string {
     };
 }
 
-/**
- * Construye una URL de servicios.php conservando los parámetros actuales.
- * Un valor null, '' o 0 quita ese parámetro. "servicio" solo se usa una vez (preseleccionar).
- */
 function urlServicios(array $cambios = []): string {
     $query = array_merge($_GET, $cambios);
     unset($query['servicio']);
@@ -78,24 +66,14 @@ function urlServicios(array $cambios = []): string {
     return 'servicios.php' . ($query ? '?' . http_build_query($query) : '');
 }
 
-/**
- * Clase de validación de Bootstrap para un campo con error del servidor.
- */
 function claseCampo(array $errores, string $campo): string {
     return isset($errores[$campo]) ? ' is-invalid' : '';
 }
 
-/**
- * Iniciales del usuario para el avatar (ej. "Admin Principal" → "AP").
- */
 function inicialesUsuario(array $usuario): string {
     $iniciales = mb_substr(trim($usuario['nombres']), 0, 1, 'UTF-8') . mb_substr(trim($usuario['apellidos']), 0, 1, 'UTF-8');
     return $iniciales !== '' ? mb_strtoupper($iniciales, 'UTF-8') : 'U';
 }
-
-/**
- * Números de página a mostrar: 1 … 4 5 6 … 12
- */
 function paginasVisibles(int $actual, int $total): array {
     if ($total <= 7) {
         return range(1, $total);

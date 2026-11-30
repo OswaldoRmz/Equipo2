@@ -1,7 +1,6 @@
 <?php
 require_once __DIR__ . '/../config/conexion.php';
 
-// 1. Candado de seguridad: solo Administrador (1) o Técnico (2)
 if (!estaLogueado()) {
     header('Location: ../login.php?redirect=admin/dashboard.php');
     exit;
@@ -18,51 +17,33 @@ $primerNombre = $partesNombre[0] ?? 'Admin';
 
 $empresa = obtenerDatosEmpresa($pdo);
 
-// 2. Contadores para las tarjetas KPI
+// Contadores para las tarjetas
 $totalEquiposDisponibles = $pdo->query("SELECT COUNT(*) FROM equipo WHERE visibilidad = 'Activo' AND estado = 'Disponible'")->fetchColumn();
 $totalEquiposActivos     = $pdo->query("SELECT COUNT(*) FROM equipo WHERE visibilidad = 'Activo'")->fetchColumn();
 $totalPrestamosActivos   = $pdo->query("SELECT COUNT(*) FROM prestamo WHERE estado = 'Prestado'")->fetchColumn();
 $totalServiciosEnCurso   = $pdo->query("SELECT COUNT(*) FROM orden_servicio WHERE estado IN ('Recibido', 'En Revisión', 'Esperando Piezas', 'Reparado')")->fetchColumn();
 
-// 3. Consultas de solicitudes pendientes
-$sqlPrestamosPend = "SELECT p.*, e.nombre AS equipo_nombre, u.nombres, u.apellidos
-                     FROM prestamo p
-                     INNER JOIN equipo e ON p.id_equipo = e.id_equipo
-                     INNER JOIN usuario u ON p.id_cliente = u.id_usuario
-                     WHERE p.estado = 'Pendiente'
-                     ORDER BY p.fecha_registro ASC";
+// Consultas de solicitudes pendientes
+$sqlPrestamosPend = "SELECT p.*, e.nombre AS equipo_nombre, u.nombres, u.apellidos  FROM prestamo p INNER JOIN equipo e ON p.id_equipo = e.id_equipo
+                    INNER JOIN usuario u ON p.id_cliente = u.id_usuario WHERE p.estado = 'Pendiente' ORDER BY p.fecha_registro ASC";
 $prestamosPendientes = $pdo->query($sqlPrestamosPend)->fetchAll();
 
-$sqlOrdenesPend = "SELECT o.*, s.nombre AS servicio_nombre, u.nombres, u.apellidos
-                   FROM orden_servicio o
-                   INNER JOIN usuario u ON o.id_cliente = u.id_usuario
-                   LEFT JOIN servicio s ON o.id_servicio = s.id_servicio
-                   WHERE o.estado IN ('Recibido', 'En Revisión', 'Esperando Piezas')
-                   ORDER BY o.fecha_ingreso ASC";
+$sqlOrdenesPend = "SELECT o.*, s.nombre AS servicio_nombre, u.nombres, u.apellidos FROM orden_servicio o  INNER JOIN usuario u ON o.id_cliente = u.id_usuario
+                  LEFT JOIN servicio s ON o.id_servicio = s.id_servicio WHERE o.estado IN ('Recibido', 'En Revisión', 'Esperando Piezas') 
+                  ORDER BY o.fecha_ingreso ASC";
 $ordenesPendientes = $pdo->query($sqlOrdenesPend)->fetchAll();
 
 $totalPendientes = count($prestamosPendientes) + count($ordenesPendientes);
 
-// Filtro sencillo por pestaña (?tipo=todas | prestamos | servicios)
 $tipo = $_GET['tipo'] ?? 'todas';
 
-// 4. Consultas para las tarjetas inferiores del dashboard
-$sqlPrestamosActivos = "SELECT p.*, e.nombre AS equipo_nombre, u.nombres, u.apellidos
-                        FROM prestamo p
-                        INNER JOIN equipo e ON p.id_equipo = e.id_equipo
-                        INNER JOIN usuario u ON p.id_cliente = u.id_usuario
-                        WHERE p.estado = 'Prestado'
-                        ORDER BY p.fecha_limite ASC
-                        LIMIT 4";
+// Consultas para las tarjetas inferiores del dashboard
+$sqlPrestamosActivos = "SELECT p.*, e.nombre AS equipo_nombre, u.nombres, u.apellidos FROM prestamo p INNER JOIN equipo e ON p.id_equipo = e.id_equipo
+                      INNER JOIN usuario u ON p.id_cliente = u.id_usuario WHERE p.estado = 'Prestado' ORDER BY p.fecha_limite ASC LIMIT 4";
 $listaDevoluciones = $pdo->query($sqlPrestamosActivos)->fetchAll();
 
-$sqlOrdenesCurso = "SELECT o.*, s.nombre AS servicio_nombre, u.nombres, u.apellidos
-                    FROM orden_servicio o
-                    INNER JOIN usuario u ON o.id_cliente = u.id_usuario
-                    LEFT JOIN servicio s ON o.id_servicio = s.id_servicio
-                    WHERE o.estado IN ('Recibido', 'En Revisión', 'Esperando Piezas', 'Reparado')
-                    ORDER BY o.fecha_ingreso DESC
-                    LIMIT 4";
+$sqlOrdenesCurso = "SELECT o.*, s.nombre AS servicio_nombre, u.nombres, u.apellidos FROM orden_servicio o INNER JOIN usuario u ON o.id_cliente = u.id_usuario LEFT JOIN servicio s ON o.id_servicio = s.id_servicio
+                    WHERE o.estado IN ('Recibido', 'En Revisión', 'Esperando Piezas', 'Reparado') ORDER BY o.fecha_ingreso DESC LIMIT 4";
 $listaServiciosCurso = $pdo->query($sqlOrdenesCurso)->fetchAll();
 
 // Fecha actual en español
@@ -85,7 +66,6 @@ $fechaHoy = $dias[date('w')] . ', ' . date('j') . ' de ' . $meses[date('n') - 1]
   <link rel="stylesheet" href="../styles/dashboard.css" />
 </head>
 <body>
-
   <!-- Barra superior -->
   <header class="admin-topbar d-flex align-items-center justify-content-between">
     <div class="d-flex align-items-center gap-3">
